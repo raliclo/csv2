@@ -599,6 +599,25 @@ exist.
 A `.md` read this way is prose, and can be edited and written back as prose — for documents that merely
 CONTAIN a table rather than being one.
 
+**Input read with `--headers 0` cannot be written to a `.csv` or `.csv2`.** It
+has no header rows, and the `-o` suffix declares one or two; csv2 will not
+invent them or drop them. If the input really carries its header rows — a
+`.csv2` piped through stdin, say — say how many with `--headers`, and add `-t`
+so they are written:
+
+```sh
+# Refused, rc=1, no file created: line mode has no header rows, .csv2 declares two
+csv2 -r -si --headers 0 -o out.csv2 < in.csv2
+# Byte-identical copy: stdin carries two header rows, and -t writes them
+csv2 -r -t -si --headers 2 -o out.csv2 < in.csv2 && cmp in.csv2 out.csv2
+# From a file the suffix already declares them
+csv2 -r -t -i in.csv2 -o out.csv2 && cmp in.csv2 out.csv2
+```
+
+Chain these with `&&`, not `;` or a newline: a refused write leaves the
+destination as it was, and whatever comes next (`git add`, `git commit`) then
+runs on the old file.
+
 ## Errors
 
 Errors are written to stderr as an English line followed by a Traditional
