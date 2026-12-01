@@ -50,7 +50,7 @@ if [[ $ZSH_EVAL_CONTEXT == toplevel && ( ${1:-} == -h || ${1:-} == --help ) ]]; 
 fi
 
 if [[ $(uname -s) == (MSYS|MINGW|CYGWIN)* ]]; then
-    swift_windows_base="$(cygpath -u "${LOCALAPPDATA:-C:\\Users\\${USERNAME}\\AppData\\Local}")/Programs/Swift"
+    swift_windows_base="$(cygpath -u "${LOCALAPPDATA:-C:\\Users\\${USERNAME:-}\\AppData\\Local}")/Programs/Swift"
     # Numeric sort (glob qualifier n), newest last; `6.10.0` sorts after `6.4.1`.
     # 數值排序（glob 限定詞 n），最新的在最後；`6.10.0` 會排在 `6.4.1` 之後。
     typeset -a swift_windows_toolchains

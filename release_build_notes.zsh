@@ -42,16 +42,21 @@ cd -- "${0:A:h}"
 log_token=${GH_TOKEN:-$(gh auth token 2>/dev/null || true)}
 job_log() {   # job_log <job id>
     if [[ -n $log_token ]]; then
-        curl -sfL -H "Authorization: Bearer $log_token" "https://api.github.com/repos/$REPO/actions/jobs/$1/logs"
+        # Pass the bearer token via stdin config (-K -) so it never appears in ps.
+        # 經由 stdin 設定（-K -）傳遞 bearer token，避免出現在 ps 命令列中。
+        curl -sfL -K - "https://api.github.com/repos/$REPO/actions/jobs/$1/logs" <<< "header = \"Authorization: Bearer $log_token\""
     else
         curl -sfL "https://api.github.com/repos/$REPO/actions/jobs/$1/logs"
     fi
 }
-swift_win=$(sed -n 's/^ *SWIFT_VERSION: *"\([0-9.]*\)".*/\1/p' .github/workflows/$WORKFLOW | head -1)
+typeset -A job_id
+while IFS=$'\t' read -r jname jid; do
+    [[ -n $jname && $jid == <-> ]] && job_id[$jname]=$jid
+done < <(gh api --paginate "repos/$REPO/actions/runs/$run_id/jobs?per_page=100" --jq '.jobs[] | "\(.name)\t\(.id)"')
 typeset -a suites_en suites_zh
 for plat in $PLATFORMS; do
     [[ $plat == windows-* ]] && continue
-    job=$(gh api "repos/$REPO/actions/runs/$run_id/jobs?per_page=50" --jq ".jobs[] | select(.name == \"$plat\") | .id")
+    job=${job_id[$plat]:-}
     [[ $job == <-> ]] || { print -u2 -- "no job named $plat in run $run_id / 執行 $run_id 裡沒有名為 $plat 的 job"; exit 1 }
     counts=$(job_log "$job" | LC_ALL=C grep -a -oE 'PASS [0-9]+ +FAIL [0-9]+ +SKIP [0-9]+' | tail -1 || true)
     [[ -n $counts ]] || { print -u2 -- "the $plat job's log has no suite summary / $plat 的 log 裡沒有測試摘要"; exit 1 }
@@ -67,7 +72,7 @@ done
 wins=(${(M)PLATFORMS:#windows-*})
 (( ${#wins} )) || wins=(Windows)
 {
-    print -r -- "Built at \`$TAG / ${TAG_SHA[1,8]}\` by [release.yml run $run_id](https://github.com/$REPO/actions/runs/$run_id), each platform on a runner of its own. Suites (pass/fail/skip): ${(j:, :)suites_en}. On ${(j: and :)wins} the suite does not run in CI; release.zsh extracted each archive, ran the binary and had it read a CSV. Windows needs the Swift $swift_win runtime."
+    print -r -- "Built at \`$TAG / ${TAG_SHA[1,8]}\` by [release.yml run $run_id](https://github.com/$REPO/actions/runs/$run_id), each platform on a runner of its own. Suites (pass/fail/skip): ${(j:, :)suites_en}. On ${(j: and :)wins} the suite does not run in CI; release.zsh extracted each archive, ran the binary and had it read a CSV. Windows archives statically link the Swift runtime and bundle the VC++ runtime DLLs."
     print -r -- ""
-    print -r -- "每個平台都在它自己的 runner 上、於 \`$TAG / ${TAG_SHA[1,8]}\` 由 [release.yml 執行 $run_id](https://github.com/$REPO/actions/runs/$run_id) 建置。測試（通過/失敗/略過）：${(j:、:)suites_zh}。${(j: 與 :)wins} 在 CI 裡不跑整套測試；release.zsh 解開了每一份封存、執行了執行檔，並讓它讀一個 CSV。Windows 需要 Swift $swift_win runtime。"
+    print -r -- "每個平台都在它自己的 runner 上、於 \`$TAG / ${TAG_SHA[1,8]}\` 由 [release.yml 執行 $run_id](https://github.com/$REPO/actions/runs/$run_id) 建置。測試（通過/失敗/略過）：${(j:、:)suites_zh}。${(j: 與 :)wins} 在 CI 裡不跑整套測試；release.zsh 解開了每一份封存、執行了執行檔，並讓它讀一個 CSV。Windows 封存已靜態連結 Swift runtime 並隨附 VC++ runtime DLL。"
 } > "$out"

@@ -64,8 +64,17 @@ if [[ -z $VERSION ]]; then
     print -u2 -- "用法：./publish.zsh <版本> [--publish]        例如 ./publish.zsh 0.1.1"
     exit 2
 fi
+[[ $VERSION == <->.<->.<-> ]] || {
+    print -u2 -- "version must be X.Y.Z (got: $VERSION) / 版本號必須是 X.Y.Z（收到：$VERSION）"
+    exit 2
+}
 TAG=v$VERSION
 DIST=$HERE/dist
+typeset -a TMP_PATHS
+TRAPEXIT() {
+    local p
+    for p in $TMP_PATHS; do [[ -n $p ]] && rm -rf -- "$p"; done
+}
 
 say() { print -r -- "$1" }
 would() { if (( DO_PUBLISH )); then print -r -- "  $1"; else print -r -- "  WOULD  $1"; fi }
@@ -80,7 +89,7 @@ would() { if (( DO_PUBLISH )); then print -r -- "  $1"; else print -r -- "  WOUL
     git status --porcelain >&2
     exit 1
 }
-git fetch -q origin
+git fetch -q --tags origin
 if [[ -n "$(git rev-list @{upstream}..HEAD 2>/dev/null)" ]]; then
     print -u2 -- "HEAD is ahead of origin; push before publishing, or the tag names a commit nobody can fetch"
     print -u2 -- "HEAD 領先 origin；請先推送，否則那個 tag 指向一個沒有人抓得到的 commit"
@@ -351,7 +360,7 @@ say ""
 say "steps / 步驟："
 if (( TAG_EXISTED )); then
     say "  $TAG already points at HEAD and nothing is published from it; reusing it"
-    if (( DO_PUBLISH )); then git push -q origin "$TAG" 2>/dev/null || true; fi
+    if (( DO_PUBLISH )); then git push -q origin "$TAG"; fi
 else
     would "git tag -a $TAG && git push origin $TAG"
     if (( DO_PUBLISH )); then
@@ -380,6 +389,7 @@ if (( DO_PUBLISH )); then
         exit 1
     }
     body_file=$(mktemp)
+    TMP_PATHS+=("$body_file")
     {
         print -r -- "csv2 $VERSION. Archives are .tar.zst, one per platform, each built, tested and packed on a machine of that platform. Verify with the .sha256 beside it."
         print -r -- ""
@@ -395,6 +405,7 @@ if (( DO_PUBLISH )); then
     [[ $RELEASE_ID == <-> ]] || { print -u2 -- "creating the draft release gave no id: [$RELEASE_ID]"; exit 1 }
     say "    draft release $RELEASE_ID"
     rtmp=$(mktemp -d)
+    TMP_PATHS+=("$rtmp")
     for f in $ASSETS; do
         asset_id=$(gh api -X POST -H "Content-Type: application/octet-stream" \
             "https://uploads.github.com/repos/$REPO/releases/$RELEASE_ID/assets?name=${f:t}" \
@@ -572,7 +583,7 @@ rewrite_version() {   # $1 = file
         lineno+=1
         [[ -n ${prose[$lineno]-} ]] && continue
         [[ $line == *version* ]] || continue
-        [[ $line == (#b)*([0-9]##.[0-9]##.[0-9]##)* ]] || continue
+        [[ $line == (#b)*[^0-9]([0-9]##.[0-9]##.[0-9]##)* ]] || continue
         old=$match[1]
         break
     done < $file

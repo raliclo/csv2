@@ -166,21 +166,51 @@ RC_END='# <<< csv2 install.zsh <<<'
 rc_strip() {
     local f=$1
     [[ -f $f ]] || return 0
-    grep -qF "$RC_BEGIN" $f 2>/dev/null || return 0
-    local tmp=$f.csv2.$$
-    awk -v b="$RC_BEGIN" -v e="$RC_END" \
-        '$0==b {skip=1} !skip {print} $0==e {skip=0}' $f > $tmp || return 1
-    mv $tmp $f
+    grep -qF "$RC_BEGIN" "$f" 2>/dev/null || return 0
+    # Refuse if RC_BEGIN is unmatched by RC_END; otherwise awk would delete
+    # the entire rest of the user's rc file.
+    # 若有 RC_BEGIN 卻缺少 RC_END 則拒絕；否則 awk 會把使用者 rc 檔其餘內容全數刪光。
+    if ! awk -v b="$RC_BEGIN" -v e="$RC_END" '
+        $0==b { in_blk=1; next }
+        $0==e && in_blk { in_blk=0; closed=1; next }
+        END { exit (in_blk || !closed) ? 1 : 0 }
+    ' "$f"; then
+        print -u2 -- "csv2: $f has $RC_BEGIN without matching $RC_END; refusing to rewrite it"
+        print -u2 -- "csv2：$f 有 $RC_BEGIN 卻缺少對應的 $RC_END；拒絕改寫該檔案"
+        return 1
+    fi
+    # Follow symlinks so symlinked dotfiles are updated in place rather than
+    # replaced with a regular file.
+    # 跟隨 symlink，讓以 symlink 管理的 dotfile 原地更新而非被一般檔案取代。
+    local target=${f:A}
+    local tmp
+    tmp=$(mktemp "${target}.csv2.XXXXXX") || return 1
+    if ! awk -v b="$RC_BEGIN" -v e="$RC_END" \
+        '$0==b {skip=1} !skip {print} $0==e {skip=0}' "$target" > "$tmp"; then
+        rm -f -- "$tmp"
+        return 1
+    fi
+    mv -- "$tmp" "$target" || { rm -f -- "$tmp"; return 1 }
 }
 
 rc_append() {  # <file> <dir>
     local f=$1 d=$2
-    rc_strip $f || die "could not rewrite $f / 無法改寫 $f"
+    [[ $d != *$'\n'* ]] || die "install directory contains a newline; refusing to write rc / 安裝目錄含換行，拒絕寫入 rc"
+    rc_strip "$f" || die "could not rewrite $f / 無法改寫 $f"
     # $HOME rather than its expansion: the same line then works if the home
-    # directory is ever reached by another path.
-    # 寫 $HOME 而非展開後的值：家目錄日後若由另一條路徑抵達，同一行仍然成立。
-    local shown=$d
-    [[ $d == $HOME/* ]] && shown='$HOME'${d#$HOME}
+    # directory is ever reached by another path. Escape double-quote
+    # metacharacters in the literal suffix so paths cannot corrupt or inject.
+    # 寫 $HOME 而非展開後的值；同時跳脫字面後綴中的雙引號特殊字元，避免路徑破壞語法或注入。
+    local prefix="" suffix=$d
+    if [[ $d == $HOME/* ]]; then
+        prefix='$HOME'
+        suffix=${d#$HOME}
+    fi
+    suffix=${suffix//\\/\\\\}
+    suffix=${suffix//\"/\\\"}
+    suffix=${suffix//\$/\\\$}
+    suffix=${suffix//\`/\\\`}
+    local shown="${prefix}${suffix}"
     {
         print -r -- ""
         print -r -- "$RC_BEGIN"
@@ -188,7 +218,7 @@ rc_append() {  # <file> <dir>
         print -r -- "# csv2 裝在這個目錄裡；把它放到 shell 會去找的地方。"
         print -r -- "case \":\$PATH:\" in *\":$shown:\"*) ;; *) export PATH=\"$shown:\$PATH\" ;; esac"
         print -r -- "$RC_END"
-    } >> $f || die "could not append to $f / 無法附加到 $f"
+    } >> "$f" || die "could not append to $f / 無法附加到 $f"
 }
 
 # Run a command the way the person's own shell would. `zsh -lc` alone is login
@@ -227,26 +257,19 @@ rc_append() {  # <file> <dir>
 # 問的是「csv2 在現有的 PATH 上嗎」，答案是「在」，然後被回報成「每一種 shell 都找得到」——
 # 即使它找到的是那個 PATH 上別處一支不相干的 csv2。要問的是「一個從零開始的 shell 看得到
 # 什麼」，那就從零開始一個。
-probe_env() {
-    local -a keep out
-    # HOME because rc files are found through it; the rest so that a shell on
-    # Windows or a locale-sensitive rc file still behaves.
-    # HOME 是因為 rc 檔要靠它才找得到；其餘是為了讓 Windows 上的 shell、以及對 locale 敏感的
-    # rc 檔仍然正常。
-    keep=(HOME USER LOGNAME LANG LC_ALL TERM SHELL
-          SYSTEMROOT WINDIR USERPROFILE LOCALAPPDATA APPDATA MSYSTEM TMP TEMP)
-    for v in $keep; do
-        [[ -n ${(P)v:-} ]] && out+=("$v=${(P)v}")
-    done
-    print -r -- ${(j: :)${(q)out}}
-}
-
 PROBE_KIND=""
 PROBE_OUT=""
 in_user_shell() {
-    local out
+    local out v
     PROBE_KIND=""; PROBE_OUT=""
-    local -a E; E=(env -i ${(z)$(probe_env)})
+    # Build the clean env array directly without stdout round-trip so spaces
+    # and Windows backslashes in HOME/USERPROFILE/LOCALAPPDATA survive intact.
+    # 直接組裝乾淨環境陣列，不經 stdout 序列化，確保含空白與 Windows 反斜線的變數完整保留。
+    local -a E=(env -i)
+    for v in HOME USER LOGNAME LANG LC_ALL TERM SHELL \
+             SYSTEMROOT WINDIR USERPROFILE LOCALAPPDATA APPDATA MSYSTEM TMP TEMP; do
+        [[ -n ${(P)v:-} ]] && E+=("$v=${(P)v}")
+    done
     if out=$($E $LOGIN_SHELL -c "$1" 2>/dev/null) && [[ -n $out ]]; then
         # A non-login shell finding it does NOT imply every shell finds THIS
         # one. The ladder below reads as "least-equipped environment first, so
@@ -517,7 +540,7 @@ if [[ $MODE == uninstall ]]; then
     # `command not found` points at a directory nobody remembers adding.
     # 就算執行檔已經不在，rc 那一行也要拿掉。一個「刪了檔案卻留下 PATH 項目」的移除，
     # 正是日後某次 command not found 指向一個沒人記得加過的目錄的原因。
-    for f in $(rc_candidates); do
+    for f in ${(f)"$(rc_candidates)"}; do
         [[ -f $f ]] && grep -qF "$RC_BEGIN" $f 2>/dev/null || continue
         # Say what the removal costs, when it costs something. The block in a
         # login file is what makes a login bash read ~/.bashrc at all, so
@@ -661,9 +684,15 @@ fi
 resolved_target() {
     local r=$1
     if [[ -f ${r%.exe}.shim ]]; then
-        sed -n 's/^path *= *"\(.*\)"/\1/p' "${r%.exe}.shim" | tr '\\' '/'
+        local p
+        p=$(tr -d '\r' < "${r%.exe}.shim" | sed -n 's/^path *= *"\(.*\)"/\1/p')
+        if command -v cygpath >/dev/null 2>&1; then
+            cygpath -u "$p"
+        else
+            print -r -- "$p" | tr '\\' '/'
+        fi
     else
-        print -r -- $r
+        print -r -- "$r"
     fi
 }
 
@@ -743,9 +772,9 @@ if (( ! RC )); then
     exit 0
 fi
 
-for f in $(rc_files); do
-    [[ -f $f ]] || : > $f
-    rc_append $f $DEST_DIR
+for f in ${(f)"$(rc_files)"}; do
+    [[ -f $f ]] || : > "$f"
+    rc_append "$f" "$DEST_DIR"
     say "  added the PATH line to $f / 已把 PATH 那一行加進 $f"
     rc_written="$rc_written $f"
 done
