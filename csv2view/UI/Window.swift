@@ -27,10 +27,37 @@ import SwiftUI
 ///
 /// 明確設定 `.regular` 啟動政策，因為這個執行檔不在 .app bundle 裡：少了它，這個行程不會出現在
 /// Dock、無法被帶到最前面，並且顯示一個沒有人能取得焦點的視窗——那看起來與一個當掉的程式一模一樣。
+private final class ViewerAppDelegate: NSObject, NSApplicationDelegate {
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+}
+
 @MainActor
 func runViewerWindow(bridge: CSV2Bridge, title: String) -> Never {
     let app = NSApplication.shared
     app.setActivationPolicy(.regular)
+    let delegate = ViewerAppDelegate()
+    app.delegate = delegate
+
+    let mainMenu = NSMenu()
+    let appMenuItem = NSMenuItem()
+    mainMenu.addItem(appMenuItem)
+    let appMenu = NSMenu()
+    appMenu.addItem(withTitle: "Quit csv2view", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+    appMenuItem.submenu = appMenu
+
+    let fileMenuItem = NSMenuItem()
+    mainMenu.addItem(fileMenuItem)
+    let fileMenu = NSMenu(title: "File")
+    fileMenu.addItem(withTitle: "Close Window", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+    fileMenuItem.submenu = fileMenu
+
+    let editMenuItem = NSMenuItem()
+    mainMenu.addItem(editMenuItem)
+    let editMenu = NSMenu(title: "Edit")
+    editMenu.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+    editMenu.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+    editMenuItem.submenu = editMenu
+    app.mainMenu = mainMenu
 
     let model = ViewerModel(bridge: bridge)
     let host = NSHostingView(rootView: ContentView(model: model))

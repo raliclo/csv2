@@ -191,6 +191,13 @@ if [[ $_t87 == *"caf"* && $_t87 == *" ok"* ]]; then
 else
     bad "T87c the valid text did not survive: [$_t87] / 合法文字沒有存活"
 fi
+printf '套件\xe9名稱\n' > "$TMP/bad_zh.bin"
+_t87d=$("$VIEW" --probe decode "$CSV2" "$TMP/bad_zh.bin" 2>/dev/null)
+if [[ $_t87d == *"套件<0xE9>名稱"* ]]; then
+    ok "T87d multi-byte UTF-8 (Traditional Chinese) survives beside an invalid byte / 非法位元組旁的多位元組 UTF-8（繁體中文）完整保留"
+else
+    bad "T87d got [$_t87d] / 實得如上"
+fi
 
 # ---------------------------------------------------------------------
 # T88 — an encrypted column is not decryptable in the UI. Decrypting needs
@@ -202,7 +209,7 @@ fi
 # 「秘密不經過命令列、不出現在 ps」那條規則。要拿到明文，就自己跑 `csv2 -decrypt` 再開那一份
 # ——刻意的摩擦，不是疏漏。
 # ---------------------------------------------------------------------
-_t88=$(LC_ALL=C grep -vE '^[[:space:]]*//' $VIEW_ROOT/src/*.swift | LC_ALL=C grep -nE '"-decrypt"|"-keyfile"|keyPath|decryptKey' || true)
+_t88=$(LC_ALL=C grep -vE '^[[:space:]]*//' $VIEW_ROOT/src/*.swift $VIEW_ROOT/UI/*.swift | LC_ALL=C grep -nE '"-decrypt"|"-keyfile"|keyPath|decryptKey' || true)
 if [[ -z ${_t88//[[:space:]]/} ]]; then
     ok "T88a the viewer has no decrypt path and no key at all / 檢視器完全沒有解密路徑，也沒有金鑰"
 else

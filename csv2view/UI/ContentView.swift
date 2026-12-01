@@ -61,7 +61,7 @@ struct ContentView: View {
                         Text(zh[i]).foregroundStyle(.secondary)
                     }
                 }
-                .frame(minWidth: 90, alignment: .leading)
+                .frame(width: 140, alignment: .leading)
                 .padding(.horizontal, 6)
             }
             Spacer()
@@ -82,21 +82,23 @@ struct ContentView: View {
     /// 那正是捲軸誠實的原因：它的大小取決於**檔案**有幾筆，而那是 `-count` 在第一個視窗抵達之前
     /// 就回答的。一個用「已載入的列」建出來的清單，它的捲軸描述的是那個視窗、不是那個檔案。
     private var table: some View {
-        ScrollView {
-            LazyVStack(spacing: 0) {
-                ForEach(1...max(model.total, 1), id: \.self) { n in
-                    row(n)
-                        .frame(height: kRowHeight)
-                        .background(model.selected?.record == n
-                                    ? Color.accentColor.opacity(0.15) : Color.clear)
-                        .onAppear { model.rowAppeared(n) }
+        let byRecord = Dictionary(uniqueKeysWithValues: model.page.rows.map { ($0.record, $0) })
+        return ScrollView([.vertical, .horizontal]) {
+            if model.total > 0 {
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    ForEach(1...max(model.total, 1), id: \.self) { n in
+                        row(n, rec: byRecord[n])
+                            .frame(height: kRowHeight)
+                            .background(model.selected?.record == n
+                                        ? Color.accentColor.opacity(0.15) : Color.clear)
+                            .onAppear { model.rowAppeared(n) }
+                    }
                 }
             }
         }
     }
 
-    private func row(_ n: Int) -> some View {
-        let rec = model.page.rows.first { $0.record == n }
+    private func row(_ n: Int, rec: ViewRecord?) -> some View {
         return HStack(spacing: 0) {
             // The RECORD number, not the visual row. It is the same number
             // `-get r:c` takes, which is the whole point of showing it.
@@ -111,7 +113,7 @@ struct ContentView: View {
                     Text(r.fields[name] ?? "")
                         .lineLimit(1)
                         .truncationMode(.tail)
-                        .frame(minWidth: 90, alignment: .leading)
+                        .frame(width: 140, alignment: .leading)
                         .padding(.horizontal, 6)
                         .onTapGesture { model.selected = (record: n, column: i + 1) }
                 }

@@ -43,7 +43,10 @@ struct QueryResult: Sendable {
     /// then Traditional Chinese; a status bar has room for one.
     /// stderr 的第一行，也就是英文那一行。csv2 先印英文再印繁中；狀態列只放得下一行。
     var firstErrorLine: String {
-        stderr.split(separator: "\n", omittingEmptySubsequences: true).first.map(String.init) ?? ""
+        if let line = stderr.split(separator: "\n", omittingEmptySubsequences: true).first {
+            return String(line)
+        }
+        return failed ? "csv2 exited with status \(status)" : ""
     }
 }
 
@@ -139,40 +142,54 @@ struct CSV2Bridge: Sendable {
     }
 
     func run(_ args: [String]) async -> QueryResult {
-        await Task.detached(priority: .userInitiated) {
-            // Off the main actor. The checkbox for this phase names it, and the
-            // reason is not politeness: `-count` on a file with no sidecar is
-            // O(n), and a scroll that blocks the main actor for a full scan is
-            // a beachball on a keypress.
-            // 離開 main actor。這個階段的核取方塊點名了它，而理由不是禮貌：在沒有 sidecar 的檔案
-            // 上 `-count` 是 O(n)，而一次「讓 main actor 卡住整趟掃描」的捲動，會在一次按鍵上
-            // 變成一顆彩球。
-            let p = Process()
-            p.executableURL = URL(fileURLWithPath: binary)
-            p.arguments = args
-            let out = Pipe(), err = Pipe()
-            p.standardOutput = out
-            p.standardError = err
-            do {
-                try p.run()
-            } catch {
-                return QueryResult(
-                    status: 127,
-                    stdout: "",
-                    stderr: "cannot run \(binary): \(error.localizedDescription)")
+        await withCheckedContinuation { cont in
+            // Run on GCD rather than Swift's cooperative thread pool so blocking
+            // pipe reads and waitUntilExit never starve cooperative tasks or the
+            // main actor.
+            // 放在 GCD 而非 Swift 協作執行緒池執行，避免阻塞的管線讀取與
+            // waitUntilExit 餓死協作任務或 main actor。
+            DispatchQueue.global(qos: .userInitiated).async {
+                let p = Process()
+                p.executableURL = URL(fileURLWithPath: binary)
+                p.arguments = args
+                let out = Pipe(), err = Pipe()
+                p.standardOutput = out
+                p.standardError = err
+                do {
+                    try p.run()
+                } catch {
+                    cont.resume(returning: QueryResult(
+                        status: 127,
+                        stdout: "",
+                        stderr: "cannot run \(binary): \(error.localizedDescription)"))
+                    return
+                }
+                // Drain both pipes concurrently before waiting: a child blocked
+                // on stderr cannot close stdout for a sequential reader.
+                // 等待之前同時讀取兩條管線：卡在 stderr 的子行程無法替循序讀取者關閉 stdout。
+                let group = DispatchGroup()
+                final class Box: @unchecked Sendable { var data = Data() }
+                let oBox = Box(), eBox = Box()
+                let outHandle = out.fileHandleForReading
+                let errHandle = err.fileHandleForReading
+                group.enter()
+                DispatchQueue.global(qos: .userInitiated).async {
+                    oBox.data = (try? outHandle.readToEnd()) ?? Data()
+                    group.leave()
+                }
+                group.enter()
+                DispatchQueue.global(qos: .userInitiated).async {
+                    eBox.data = (try? errHandle.readToEnd()) ?? Data()
+                    group.leave()
+                }
+                p.waitUntilExit()
+                group.wait()
+                cont.resume(returning: QueryResult(
+                    status: p.terminationStatus,
+                    stdout: decodeShowingInvalidBytes(oBox.data),
+                    stderr: decodeShowingInvalidBytes(eBox.data)))
             }
-            // Drain both pipes concurrently before waiting: a child blocked
-            // on stderr cannot close stdout for a sequential reader.
-            // 等待之前同時讀取兩條管線：卡在 stderr 的子行程無法替循序讀取者關閉 stdout。
-            async let output = out.fileHandleForReading.readDataToEndOfFile()
-            async let errors = err.fileHandleForReading.readDataToEndOfFile()
-            let (o, e) = await (output, errors)
-            p.waitUntilExit()
-            return QueryResult(
-                status: p.terminationStatus,
-                stdout: decodeShowingInvalidBytes(o),
-                stderr: decodeShowingInvalidBytes(e))
-        }.value
+        }
     }
 }
 
@@ -191,21 +208,27 @@ struct CSV2Bridge: Sendable {
 /// 檔案——那是這棵樹上最典型的靜默替代，被加回在唯一沒有人會去找它的地方。
 func decodeShowingInvalidBytes(_ d: Data) -> String {
     if let s = String(data: d, encoding: .utf8) { return s }
+    // Single O(N) pass using Unicode.UTF8 so valid multi-byte UTF-8 (including
+    // Traditional Chinese) stays intact while genuinely invalid bytes show as <0xXX>.
+    // 以 Unicode.UTF8 單趟 O(N) 解碼，保留合法多位元組 UTF-8（含繁體中文），
+    // 僅將真正非法的位元組顯示為 <0xXX>。
     var out = ""
-    var i = d.startIndex
-    while i < d.endIndex {
-        // Longest valid UTF-8 run first, so text stays text.
-        // 先取最長的合法 UTF-8 段，讓文字仍然是文字。
-        var j = i
-        while j < d.endIndex, String(data: d[i..<d.index(after: j)], encoding: .utf8) != nil {
-            j = d.index(after: j)
-        }
-        if j > i {
-            out += String(data: d[i..<j], encoding: .utf8) ?? ""
-            i = j
-        } else {
-            out += String(format: "<0x%02X>", d[i])
-            i = d.index(after: i)
+    out.reserveCapacity(d.count)
+    let bytes = [UInt8](d)
+    var pos = 0
+    while pos < bytes.count {
+        var codec = UTF8()
+        var iter = bytes[pos...].makeIterator()
+        let start = pos
+        switch codec.decode(&iter) {
+        case .scalarValue(let scalar):
+            out.unicodeScalars.append(scalar)
+            pos += UTF8.width(scalar)
+        case .error:
+            out += String(format: "<0x%02X>", bytes[start])
+            pos += 1
+        case .emptyInput:
+            break
         }
     }
     return out

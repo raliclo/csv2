@@ -58,8 +58,12 @@ swiftc -swift-version 6 -warnings-as-errors $OPT -o release/csv2view $SOURCES
 # at all.
 # 執行它。`--probe` 不帶參數會以 2 結束並說明用法，那是一次成功的啟動；這裡要抓的失敗是
 # 「一個根本起不動的執行檔」。
-if ./release/csv2view --probe 2>/dev/null; then
+probe_err=$(./release/csv2view --probe 2>&1) && {
     print -u2 -- "csv2view --probe with no arguments should have failed / 不帶參數的 --probe 本應失敗"
+    exit 1
+} || probe_rc=$?
+if (( probe_rc != 2 )) || [[ "$probe_err" != *"--probe"* ]]; then
+    print -u2 -- "csv2view --probe smoke test failed (rc=$probe_rc): $probe_err / 啟動測試失敗"
     exit 1
 fi
 print -- "OK: csv2view -> $HERE/release/csv2view"

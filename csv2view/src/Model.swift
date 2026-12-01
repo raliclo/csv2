@@ -104,6 +104,7 @@ final class ViewerModel: ObservableObject {
     /// One query at a time. See rowAppeared.
     /// 一次一個查詢。見 rowAppeared。
     private var loading = false
+    private var pendingTarget: Int? = nil
 
     let bridge: CSV2Bridge
     let pageSize: Int
@@ -205,13 +206,24 @@ final class ViewerModel: ObservableObject {
     /// 一秒內觸發它幾十次；少了那道守衛，每一次呼叫都會啟動一個行程，而這個檢視器會把一次捲動
     /// 花在啟動 csv2 上、而不是畫圖上。`loading` 則對「查詢還在外面時抵達的那些呼叫」關上同一扇門。
     func rowAppeared(_ n: Int) {
-        guard total > 0, !loading else { return }
+        guard total > 0 else { return }
         if n >= windowStart && n < windowStart + pageSize { return }
         let target = max(1, ((n - 1) / pageSize) * pageSize + 1)
-        if target == windowStart { return }
+        if target == windowStart && pendingTarget == nil { return }
+        if loading {
+            pendingTarget = target
+            return
+        }
         loading = true
         Task { @MainActor in
-            await loadWindow(from: target)
+            var next: Int? = target
+            while let t = next {
+                pendingTarget = nil
+                if t != windowStart {
+                    await loadWindow(from: t)
+                }
+                next = pendingTarget
+            }
             loading = false
         }
     }
@@ -236,6 +248,8 @@ final class ViewerModel: ObservableObject {
             return
         }
         await loadWindow(from: rec)
-        selected = (record: rec, column: Int(addr.split(separator: ":").dropFirst().first ?? "1") ?? 1)
+        if errorLine.isEmpty && total > 0 {
+            selected = (record: rec, column: Int(addr.split(separator: ":").dropFirst().first ?? "1") ?? 1)
+        }
     }
 }
