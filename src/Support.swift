@@ -77,6 +77,7 @@ func validateEnvironment() throws {
     _ = try envInt("CSV2_PRETTY_MAX_BYTES", default: 1, min: 1)
     _ = try envInt("CSV2_MAX_BUFFER_RECORDS", default: 1, min: 1)
     _ = try envInt("CSV2_INDEX_MIN_BYTES", default: 0, min: 0)
+    _ = try envInt("CSV2_MD_MAX_BYTES", default: 16 * 1024 * 1024, min: 1)
 }
 
 // lineEscape and reportEscape live here, not in Ops.swift: their callers are Core.swift, the
@@ -238,7 +239,7 @@ final class Logger: @unchecked Sendable {
         // 它不能直接走 `Logger.warn`：那會同時寫進 log 檔，而剛剛失敗的正是那個 log 檔。
         // 因此這一行以相同的形狀組出來，只送到 stderr。
         Platform.writeStderr(
-            "csv2: \(Logger.timestamp()) WARN  cannot write log file \(logPath ?? "?"); continuing without one\n")
+            "csv2: cannot write log file \(lineEscape(logPath ?? "?")); continuing without one\n")
     }
 
     /// `message` is an @autoclosure, and the level test happens BEFORE anything
@@ -262,7 +263,9 @@ final class Logger: @unchecked Sendable {
         // 一筆是一行，而訊息會被跳脫以維持這一點：否則任何插入輸入的訊息——欄名、路徑、
         // 欄位——都可能在 log 中開出第二行，整行內容連同時間戳都來自那個輸入。在「建行」
         // 這一點跳脫，涵蓋現在與日後的每一則訊息，而不是一條每個呼叫點都得各自記得的規則。
-        let line = "\(Logger.timestamp()) \(level.label) \(lineEscape(message()))\n"
+        let escaped = lineEscape(message())
+        let needsFullLine = wantsFile || (level >= threshold && level != .warn)
+        let line = needsFullLine ? "\(Logger.timestamp()) \(level.label) \(escaped)\n" : ""
         // The log FILE is an operation record: what was done, to what, with
         // what result. DEBUG and TRACE are for someone chasing a problem right
         // now -- high volume, thrown away when done -- and letting them into
@@ -300,7 +303,7 @@ final class Logger: @unchecked Sendable {
             // DEBUG 與 TRACE 保留時間戳：它們是給「正在看一次執行發生」的人用的，而那裡
             // 順序與間隔本身就是資訊。
             if level == .warn {
-                Platform.writeStderr("csv2: \(lineEscape(message()))\n")
+                Platform.writeStderr("csv2: \(escaped)\n")
             } else {
                 Platform.writeStderr("csv2: \(line)")
             }
@@ -464,8 +467,11 @@ enum KeySource {
             throw fault("keyfile is a directory: \(p); name the key file inside it",
                         "金鑰檔是一個目錄：\(p)；請指名它裡面的那個金鑰檔")
         }
-        guard let d = FileManager.default.contents(atPath: p) else {
-            let e = Platform.errorText(errno)
+        let d: Data
+        do {
+            d = try Data(contentsOf: URL(fileURLWithPath: p))
+        } catch {
+            let e = error.localizedDescription
             throw fault("cannot read keyfile \(p): \(e)", "無法讀取金鑰檔 \(p)：\(e)")
         }
         guard !d.isEmpty else {
@@ -489,7 +495,7 @@ enum KeySource {
         // 只拒絕「確定不是金鑰」的形狀。csv2 不估算熵——那是一種判斷，而一個「把呼叫端真正的
         // 金鑰擋下來」的判斷，比一個「接受了一把差金鑰」的判斷更糟——但「整個檔案只有一種
         // 位元組」不是判斷。
-        if forCreating, bytes.count >= minimumKeyBytes, Set(bytes).count == 1 {
+        if forCreating, bytes.count >= minimumKeyBytes, bytes.allSatisfy({ $0 == bytes[0] }) {
             throw fault(
                 "keyfile \(p) is \(bytes.count) copies of one byte, which is guessed on the first attempt however long it is; csv2 will not create protection from it. Make one with: head -c 32 /dev/urandom > key.bin",
                 "金鑰檔 \(p) 是同一個位元組重複 \(bytes.count) 次，不論多長都會在第一次嘗試就被猜中；csv2 不會用它建立保護。請這樣產生一把：head -c 32 /dev/urandom > key.bin")
@@ -637,6 +643,14 @@ enum JSONOut {
 // ---------------------------------------------------------------------
 
 enum MarkdownOut {
+    /// Whether these bytes can go into Markdown without being changed.
+    /// Markdown is UTF-8 text; substituting U+FFFD would silently destroy bytes.
+    /// 這些位元組能不能原樣進到 Markdown 裡。Markdown 是 UTF-8 文字；
+    /// 換成 U+FFFD 會靜默毀損位元組。
+    static func canCarry(_ bytes: [UInt8]) -> Bool {
+        String(bytes: bytes, encoding: .utf8) != nil
+    }
+
     /// A `|` inside a cell splits the table; an embedded newline splits the
     /// row. Both must be escaped. This is the SAME class of error as naive
     /// comma splitting: the output still looks like a table and the renderer

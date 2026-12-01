@@ -86,7 +86,7 @@ func indexMinBytes() -> Int {
     // Overridable not merely for tuning but so this logic can be TESTED:
     // otherwise verifying it needs a 16 MiB fixture.
     // 可覆寫不只是為了調校，是為了能測試——否則驗證這條邏輯需要 16 MiB 的 fixture。
-    if let v = ProcessInfo.processInfo.environment["CSV2_INDEX_MIN_BYTES"], let n = Int(v) {
+    if let v = ProcessInfo.processInfo.environment["CSV2_INDEX_MIN_BYTES"], let n = Int(v), n >= 0 {
         return n
     }
     return 16 * 1024 * 1024
@@ -307,9 +307,12 @@ final class CSVIndex {
         // sidecar is the ordinary case, not an event.
         // 存在但讀不到的 sidecar 會記下系統給的理由，讓 --verify-index 能回報。「不存在」
         // 則保持安靜：沒有 sidecar 是常態，不是事件。
-        guard let d = FileManager.default.contents(atPath: p) else {
+        let d: Data
+        do {
+            d = try Data(contentsOf: URL(fileURLWithPath: p))
+        } catch {
             if FileManager.default.fileExists(atPath: p) {
-                let e = Platform.errorText(errno)
+                let e = error.localizedDescription
                 announceDiscard("index \(p): cannot be read (\(e)), ignoring and scanning", for: p,
                                 reason: "it exists but cannot be read: \(e)",
                                 reasonZh: "它存在但讀不到：\(e)")
@@ -383,19 +386,31 @@ final class CSVIndex {
 
         let want = recordCount / stride + (recordCount % stride == 0 ? 0 : 1)
         let have = (b.count - INDEX_HEADER_SIZE) / 16
-        guard have >= want else {
-            // Truncated. Same treatment: discard, scan. Not an error.
-            // 被截斷。同樣處理：丟棄、掃描。不是錯誤。
+        guard have >= want, b.count == INDEX_HEADER_SIZE + 16 * want else {
+            // Truncated or trailing garbage. Same treatment: discard, scan. Not an error.
+            // 被截斷或尾端有多餘位元組。同樣處理：丟棄、掃描。不是錯誤。
             announceDiscard("index \(p) is truncated (\(have) of \(want) entries), ignoring and scanning", for: p, reason: "truncated: fewer grid entries than its record count needs", reasonZh: "被截斷：格點項目少於它自己的筆數所需")
+            return nil
+        }
+        guard headEnd <= dataSize else {
+            announceDiscard("index \(p): header end (\(headEnd)) exceeds file size (\(dataSize)), ignoring and scanning", for: p, reason: "corrupt: header end exceeds file size", reasonZh: "已損毀：標頭結束位置超過檔案大小")
             return nil
         }
         var offsets = [UInt64]()
         var lines = [UInt64]()
         offsets.reserveCapacity(want)
         lines.reserveCapacity(want)
+        var prevOff = headEnd
         for g in 0..<want {
-            offsets.append(getU64(b, INDEX_HEADER_SIZE + 16 * g))
-            lines.append(getU64(b, INDEX_HEADER_SIZE + 16 * g + 8))
+            let off = getU64(b, INDEX_HEADER_SIZE + 16 * g)
+            let ln = getU64(b, INDEX_HEADER_SIZE + 16 * g + 8)
+            guard off >= prevOff, off <= dataSize else {
+                announceDiscard("index \(p): grid offset \(off) is out of bounds or non-monotonic, ignoring and scanning", for: p, reason: "corrupt: grid offsets are out of bounds or non-monotonic", reasonZh: "已損毀：格點偏移量越界或非遞增")
+                return nil
+            }
+            prevOff = off
+            offsets.append(off)
+            lines.append(ln)
         }
 
         return CSVIndex(stride: stride,
@@ -456,14 +471,36 @@ final class CSVIndex {
         guard let fresh = FileStamp.of(path: dataPath) else { return false }
         stamp = fresh
         let p = CSVIndex.path(for: dataPath)
-        let tmp = p + ".tmp.\(Platform.processID())"
-        guard FileManager.default.createFile(atPath: tmp, contents: Data(encode())) else {
+        let dir = (p as NSString).deletingLastPathComponent
+        let base = (p as NSString).lastPathComponent
+        let dirPart = dir.isEmpty ? "." : dir
+        // Random suffix + exclusive O_NOFOLLOW open (matching ByteSink), so a
+        // predictable PID name in a shared directory cannot be symlink-squatted.
+        // 加上隨機後綴與排他 O_NOFOLLOW 開檔（比照 ByteSink），避免共用目錄中
+        // 可預測的 PID 檔名遭 symlink 搶佔。
+        var opened: (Int32, String)?
+        for _ in 0..<8 {
+            let suffix = String(UInt32.random(in: .min ... .max), radix: 16)
+            let candidate = "\(dirPart)/.\(base).tmp.\(Platform.processID()).\(suffix)"
+            if let fd = Platform.openForWrite(path: candidate) { opened = (fd, candidate); break }
+        }
+        guard let (fd, tmp) = opened else {
             // A directory we cannot write is a warning, once, and the
             // operation completes regardless.
             // 目錄不可寫時警告一次，操作照常完成。
             Logger.shared.warn("cannot write index beside \(dataPath); continuing without one")
             return false
         }
+        let encoded = encode()
+        let werr = Platform.writeAll(fd: fd, encoded)
+        _ = Platform.syncFD(fd)
+        Platform.closeFD(fd)
+        if werr != 0 {
+            try? FileManager.default.removeItem(atPath: tmp)
+            Logger.shared.warn("cannot write index beside \(dataPath): \(Platform.errorText(werr)); continuing without one")
+            return false
+        }
+        Platform.copyMode(from: dataPath, to: tmp)
         // POSIX rename(2) via Platform.replaceFile, NOT
         // FileManager.replaceItemAt -- and not the fileExists/moveItem pair
         // either, since rename overwrites atomically and asking first only adds

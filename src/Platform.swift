@@ -249,7 +249,8 @@ enum Platform {
     static func fileIdentity(path: String) -> (size: UInt64, mtimeSec: Int64, mtimeNsec: Int64)? {
         #if canImport(ucrt)
         var st = _stat64()
-        guard _stat64(path, &st) == 0 else { return nil }
+        let rc = path.withCString(encodedAs: UTF16.self) { _wstat64($0, &st) }
+        guard rc == 0 else { return nil }
         return (UInt64(st.st_size), Int64(st.st_mtime), 0)
         #else
         var st = stat()
@@ -319,7 +320,7 @@ enum Platform {
                         nil)
         }
         guard handle != INVALID_HANDLE_VALUE else { return nil }
-        let fd = _open_osfhandle(intptr_t(bitPattern: handle), _O_APPEND)
+        let fd = _open_osfhandle(intptr_t(bitPattern: handle), _O_APPEND | _O_BINARY)
         guard fd >= 0 else { CloseHandle(handle); return nil }
         return FileHandle(fileDescriptor: fd, closeOnDealloc: true)
         #else
@@ -359,8 +360,7 @@ enum Platform {
     /// 在每一個平台上。再次呼叫 `_setmode`，比維護一份共享可變狀態更便宜也更安全。
     private static func ensureBinaryMode(_ fd: Int32) {
         #if canImport(ucrt)
-        _ = _setmode(1, _O_BINARY)
-        _ = _setmode(2, _O_BINARY)
+        _ = _setmode(fd, _O_BINARY)
         #endif
     }
 
@@ -427,7 +427,7 @@ enum Platform {
         bytes.withUnsafeBufferPointer { buf in
             guard let base = buf.baseAddress else { return }
             while off < bytes.count {
-                let remaining = bytes.count - off
+                let remaining = min(bytes.count - off, 1 << 30)
                 #if canImport(ucrt)
                 let n = Int(_write(fd, base + off, UInt32(remaining)))
                 #else
@@ -658,12 +658,12 @@ enum Platform {
                         DWORD(FILE_APPEND_DATA),
                         DWORD(FILE_SHARE_READ | FILE_SHARE_WRITE),
                         nil,
-                        DWORD(OPEN_ALWAYS),
+                        DWORD(OPEN_EXISTING),
                         DWORD(FILE_ATTRIBUTE_NORMAL),
                         nil)
         }
         guard handle != INVALID_HANDLE_VALUE else { return nil }
-        let fd = _open_osfhandle(intptr_t(bitPattern: handle), _O_APPEND)
+        let fd = _open_osfhandle(intptr_t(bitPattern: handle), _O_APPEND | _O_BINARY)
         guard fd >= 0 else { CloseHandle(handle); return nil }
         return fd
         #else
@@ -773,9 +773,15 @@ enum Platform {
     /// 呼叫端，在其實是後者時說的就是假話：權限錯誤、ELOOP、名稱過長都會被回報成
     /// 「the directory X does not exist」。errno 才分得出它們。
     static func statFailure(_ path: String) -> Int32? {
+        #if canImport(ucrt)
+        var st = _stat64()
+        if path.withCString(encodedAs: UTF16.self, { _wstat64($0, &st) }) == 0 { return nil }
+        return errno
+        #else
         var st = stat()
         if stat(path, &st) == 0 { return nil }
         return errno
+        #endif
     }
 
     /// A path with its spelling normalised, for Windows.
@@ -971,7 +977,7 @@ enum Platform {
         let d = dir.isEmpty ? "." : dir
         guard fileKind(path: d) == .directory else { return false }
         #if canImport(ucrt)
-        return _access(d, 2) == 0
+        return d.withCString(encodedAs: UTF16.self) { _waccess($0, 2) } == 0
         #else
         return access(d, W_OK) == 0
         #endif
@@ -1058,11 +1064,17 @@ enum Platform {
         // 引發，因此處理常式最多跑一次，而行程仍然死於那個訊號。
         for sig in [SIGINT, SIGTERM, SIGHUP, SIGQUIT, SIGXFSZ, SIGXCPU,
                     SIGALRM, SIGUSR1, SIGUSR2, SIGPIPE, SIGVTALRM, SIGPROF] {
-            signal(sig, { received in
-                if let p = Platform.doomedTempPointer { unlink(p) }
-                signal(received, SIG_DFL)
-                raise(received)
-            })
+            // Preserve SIG_IGN (e.g. nohup / backgrounded jobs) rather than
+            // turning an ignored signal into a fatal one.
+            // 保留 SIG_IGN（例如 nohup／背景執行），避免把原本被忽略的訊號變成致命訊號。
+            let prev = signal(sig, SIG_IGN)
+            if unsafeBitCast(prev, to: Int.self) != unsafeBitCast(SIG_IGN, to: Int.self) {
+                _ = signal(sig, { received in
+                    if let p = Platform.doomedTempPointer { unlink(p) }
+                    signal(received, SIG_DFL)
+                    raise(received)
+                })
+            }
         }
         #endif
     }
@@ -1072,8 +1084,24 @@ enum Platform {
     static var doomedTempPointer: UnsafeMutablePointer<CChar>? { doomedTemp }
 
     static func forgetTemp() {
-        if let p = doomedTemp { free(p) }
+        #if !canImport(ucrt)
+        // Block signals while swapping doomedTemp to nil before free(p), so a
+        // signal arriving mid-cleanup cannot unlink freed memory.
+        // 在將 doomedTemp 歸零並 free(p) 之前先遮蔽訊號，避免清理中途抵達的訊號
+        // 對已釋放的記憶體呼叫 unlink。
+        var all = sigset_t()
+        var old = sigset_t()
+        sigfillset(&all)
+        sigprocmask(SIG_BLOCK, &all, &old)
+        let p = doomedTemp
         doomedTemp = nil
+        sigprocmask(SIG_SETMASK, &old, nil)
+        if let p = p { free(p) }
+        #else
+        let p = doomedTemp
+        doomedTemp = nil
+        if let p = p { free(p) }
+        #endif
     }
 
     /// Exit as a filter does when its reader has gone: no message, no output
@@ -1119,7 +1147,7 @@ enum Platform {
         #if !canImport(ucrt)
         var st = stat()
         guard stat(source, &st) == 0 else { return }
-        _ = chmod(destination, st.st_mode & 0o7777)
+        _ = chmod(destination, st.st_mode & 0o0777)
         #endif
     }
 

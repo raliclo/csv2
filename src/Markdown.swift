@@ -62,6 +62,17 @@ enum MarkdownIn {
         return 16 * 1024 * 1024
     }
 
+    /// Trims only ASCII space (0x20) and tab (0x09), never Unicode Zs such as
+    /// U+3000 (ideographic space) or U+00A0 (NBSP), which are real data.
+    /// 只裁切 ASCII 空白（0x20）與 TAB（0x09），絕不裁掉 U+3000（全形空白）或
+    /// U+00A0 等屬於真實資料的 Unicode 空白。
+    static func trimASCIISpace(_ s: String) -> String {
+        var view = s.unicodeScalars[...]
+        while let first = view.first, first == " " || first == "\t" { view = view.dropFirst() }
+        while let last = view.last, last == " " || last == "\t" { view = view.dropLast() }
+        return String(view)
+    }
+
     /// One cell, with the escapes `MarkdownOut.cell` writes undone.
     ///
     /// The order mirrors the writer's exactly and in reverse, which is the
@@ -78,7 +89,12 @@ enum MarkdownIn {
         let s = Array(cell.unicodeScalars)
         var i = 0
         while i < s.count {
-            if s[i] == "\\" , i + 1 < s.count {
+            if s[i] == "\\" {
+                guard i + 1 < s.count else {
+                    throw fault(
+                        "a Markdown cell ends with a lone backslash \\, which -md never writes; csv2 will not guess what it meant",
+                        "一個 Markdown 儲存格以孤立的反斜線 \\ 結尾，而 -md 從不寫出它；csv2 不會去猜它的意思")
+                }
                 let n = s[i + 1]
                 switch n {
                 case "\\": out.append(0x5C); i += 2
@@ -153,9 +169,9 @@ enum MarkdownIn {
         parts.append(cur)
         // A row is `|a|b|`, so the split yields an empty piece at each end.
         // 一列是 `|a|b|`，因此切開後兩端各會多出一個空片段。
-        if parts.first?.trimmingCharacters(in: .whitespaces).isEmpty == true { parts.removeFirst() }
-        if parts.last?.trimmingCharacters(in: .whitespaces).isEmpty == true { parts.removeLast() }
-        return parts.map { $0.trimmingCharacters(in: .whitespaces) }
+        if let first = parts.first, trimASCIISpace(first).isEmpty { parts.removeFirst() }
+        if let last = parts.last, trimASCIISpace(last).isEmpty { parts.removeLast() }
+        return parts.map { trimASCIISpace($0) }
     }
 
     /// The spelling MarkdownOut will use for these logical cell bytes. Layout
@@ -166,7 +182,13 @@ enum MarkdownIn {
     /// 比較值：原始 NUL 與 `\\x00` 都解成同一個位元組；若拿來源原文與 emitter 的跳脫文字
     /// 直接比，會錯過一筆其實完全沒變的列。
     static func layoutKey(_ cells: [String]) throws -> [String] {
-        try cells.map { MarkdownOut.cell(try unescape($0)) }
+        try cells.map {
+            let raw = try unescape($0)
+            if MarkdownOut.canCarry(raw) {
+                return MarkdownOut.cell(raw)
+            }
+            return raw.map { String(format: "\\x%02X", $0) }.joined()
+        }
     }
 
     /// Is this the `|---|:--:|` row? That row is what makes a block of lines a
@@ -175,7 +197,7 @@ enum MarkdownIn {
     static func isSeparator(_ cells: [String]) -> Bool {
         guard !cells.isEmpty else { return false }
         for c in cells {
-            let t = c.trimmingCharacters(in: .whitespaces)
+            let t = trimASCIISpace(c)
             guard !t.isEmpty else { return false }
             var body = t
             if body.hasPrefix(":") { body.removeFirst() }
@@ -204,7 +226,7 @@ enum MarkdownIn {
     static func tableEnd(_ lines: [String], header: Int) -> Int {
         var i = header + 2
         while i < lines.count {
-            let r = lines[i].trimmingCharacters(in: .whitespaces)
+            let r = trimASCIISpace(lines[i])
             if r.isEmpty || !r.hasPrefix("|") { break }
             if isSeparator(cells(of: lines[i])) { return i > header + 2 ? i - 1 : i }
             i += 1
@@ -230,14 +252,28 @@ extension MarkdownIn {
     /// 說它來自 `.csv`。每一個標頭儲存格都必須一致：一個「這一欄切得開、那一欄切不開」的檔案是有
     /// 歧義的，而這個工具面對歧義的做法是指名它，不是替它挑一個。
     static func translate(path: String, table wanted: Int?) throws -> (bytes: [UInt8], headerRows: Int, layout: MarkdownLayout, lineOffset: Int) {
-        guard let data = FileManager.default.contents(atPath: path) else {
+        let limit = maxBytes()
+        if let id = Platform.fileIdentity(path: path), id.size > UInt64(limit) {
+            throw fault(
+                "\(path) is \(id.size) bytes, over the \(limit) a Markdown table is read whole at; csv2 translates a .md in memory rather than growing a second record parser, so this one is bounded. Raise CSV2_MD_MAX_BYTES, or convert it once with a .csv2 destination and work on that",
+                "\(path) 有 \(id.size) 個位元組，超過「整份讀入」的上限 \(limit)；csv2 是在記憶體裡翻譯 .md，而不是長出第二個紀錄解析器，因此這一項有上界。請調高 CSV2_MD_MAX_BYTES，或先轉換成一個 .csv2 目的地再對它工作")
+        }
+        guard var data = FileManager.default.contents(atPath: path) else {
             throw fault("cannot open input file: \(path)", "無法開啟輸入檔：\(path)")
         }
-        let limit = maxBytes()
         guard data.count <= limit else {
             throw fault(
                 "\(path) is \(data.count) bytes, over the \(limit) a Markdown table is read whole at; csv2 translates a .md in memory rather than growing a second record parser, so this one is bounded. Raise CSV2_MD_MAX_BYTES, or convert it once with a .csv2 destination and work on that",
                 "\(path) 有 \(data.count) 個位元組，超過「整份讀入」的上限 \(limit)；csv2 是在記憶體裡翻譯 .md，而不是長出第二個紀錄解析器，因此這一項有上界。請調高 CSV2_MD_MAX_BYTES，或先轉換成一個 .csv2 目的地再對它工作")
+        }
+        // Strip a leading UTF-8 BOM (matching RecordParser), so a BOM-prefixed
+        // Markdown file is not misclassified as non-table prose on line 1.
+        // 剝除開頭的 UTF-8 BOM（比照 RecordParser），避免帶 BOM 的 Markdown 檔
+        // 第 1 行被誤判為非表格散文。
+        if data.count >= 3, data[data.startIndex] == 0xEF,
+           data[data.index(after: data.startIndex)] == 0xBB,
+           data[data.index(data.startIndex, offsetBy: 2)] == 0xBF {
+            data.removeFirst(3)
         }
         guard let text = String(data: data, encoding: .utf8) else {
             throw fault(
@@ -280,7 +316,7 @@ extension MarkdownIn {
         let texts = lines.map { $0.text }
         var i = 0
         while i < lines.count {
-            let l = lines[i].text.trimmingCharacters(in: .whitespaces)
+            let l = trimASCIISpace(lines[i].text)
             if l.isEmpty { i += 1; continue }
             guard l.hasPrefix("|") else {
                 if wanted == nil {
@@ -297,7 +333,10 @@ extension MarkdownIn {
                 i += 1; continue
             }
             let header = MarkdownIn.cells(of: lines[i].text)
-            guard i + 1 < lines.count, MarkdownIn.isSeparator(MarkdownIn.cells(of: lines[i+1].text)) else {
+            let sepLine = i + 1 < lines.count ? trimASCIISpace(lines[i+1].text) : ""
+            let sepCells = i + 1 < lines.count ? MarkdownIn.cells(of: lines[i+1].text) : []
+            guard i + 1 < lines.count, sepLine.hasPrefix("|"),
+                  MarkdownIn.isSeparator(sepCells), sepCells.count == header.count else {
                 if wanted == nil {
                     throw fault(
                         "\(path) line \(lines[i].no + 1): a Markdown table's second line is the separator (|---|---|), and this is not one. Without it these lines are prose that happens to contain pipes",

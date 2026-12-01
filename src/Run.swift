@@ -114,19 +114,16 @@ func runMarkdownEdit(_ o: Options) throws {
     // drops it, so it is looked for in the bytes and written back first.
     // SH。文件前面的 UTF-8 BOM 在表格之外，而這裡的規則是只有表格那幾行會變。String(contentsOfFile:)
     // 會把它丟掉，所以從位元組裡找，寫出時先放回去。
-    let hadBOM = (FileManager.default.contents(atPath: input).map { [UInt8]($0.prefix(3)) } ?? []) == [0xEF, 0xBB, 0xBF]
-    let original = try String(contentsOfFile: input, encoding: .utf8)
-        .replacingOccurrences(of: "\r\n", with: "\n")
-        .replacingOccurrences(of: "\r", with: "\n")
     let replacement = try String(contentsOfFile: renderedPath, encoding: .utf8)
-    let oldLines = original.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
     var newLines = replacement.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
     while newLines.last == "" { newLines.removeLast() }
-    if o.mdStyle == .preserve, newLines.count >= 2 {
+    if o.mdStyle == .preserve, input.lowercased().hasSuffix(".md"), newLines.count >= 2 {
         let layout = try MarkdownIn.translate(path: input, table: o.mdTable).layout
         let headerKey = MarkdownIn.cells(of: newLines[0])
-        if let original = layout.header[headerKey] { newLines[0] = original }
-        newLines[1] = layout.separator
+        if let original = layout.header[headerKey] {
+            newLines[0] = original
+            newLines[1] = layout.separator
+        }
         // Keep row OCCURRENCES aligned with the batch row operations. Value
         // lookup alone cannot tell which equal row survived a deletion, or
         // whether an update merely changed one row into another row's value.
@@ -176,12 +173,18 @@ func runMarkdownEdit(_ o: Options) throws {
         try sink.close()
         return
     }
+    let hadBOM = (FileManager.default.contents(atPath: input).map { [UInt8]($0.prefix(3)) } ?? []) == [0xEF, 0xBB, 0xBF]
+    let original = try String(contentsOfFile: input, encoding: .utf8)
+        .replacingOccurrences(of: "\r\n", with: "\n")
+        .replacingOccurrences(of: "\r", with: "\n")
+    let oldLines = original.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
     let wanted = o.mdTable ?? 1
     var starts: [Int] = []
     var ends: [Int] = []
     var i = 0
     while i + 1 < oldLines.count {
-        if oldLines[i].trimmingCharacters(in: .whitespaces).hasPrefix("|") &&
+        if MarkdownIn.trimASCIISpace(oldLines[i]).hasPrefix("|") &&
+           MarkdownIn.trimASCIISpace(oldLines[i + 1]).hasPrefix("|") &&
            MarkdownIn.isSeparator(MarkdownIn.cells(of: oldLines[i + 1])) {
             starts.append(i)
             // The reader's own rule, not a second copy of it. RG.
@@ -205,11 +208,21 @@ func runMarkdownEdit(_ o: Options) throws {
     // 文件會多一個、以空行結尾的文件會失去它們——都是表格以外的位元組。拆開時，結尾的換行會留成
     // 最後一個 "" 元素，而這裡的接合會把它還原成那個換行。RK。
     let combined = Array(oldLines[..<start]) + newLines + Array(oldLines[end...])
-    if o.backup { try makeInPlaceBackup(input) }
+    var backupToUndo: String? = nil
+    var mdAborted = true
+    defer {
+        if mdAborted, let bk = backupToUndo { try? FileManager.default.removeItem(atPath: bk) }
+    }
+    if o.backup {
+        try makeInPlaceBackup(input)
+        backupToUndo = input + ".bak"
+    }
     let sink = try ByteSink(atomicPath: o.output ?? resolved(input))
+    defer { if mdAborted { sink.abort() } }
     if hadBOM { sink.write([0xEF, 0xBB, 0xBF]) }
     sink.write(Array(combined.joined(separator: "\n").utf8))
     try sink.close()
+    mdAborted = false
 }
 
 /// A selection without `-t` produces DATA ROWS, not a valid file of that
@@ -796,14 +809,13 @@ func runCount(_ o: Options) throws {
 /// `-update`、`-delete -cell` 與 `--search-cell`。放進 emitter 裡的話，只會涵蓋讀取路徑，而編輯
 /// 路徑會長出它自己的一份。
 func validateLocationClaim(_ o: Options) throws {
-    guard let lc = o.locationClaim else { return }
-    // EVERY claim, not the first. `--physical --a1` prints both decorations on
-    // one address, and checking one of two would be a guard that passes on the
-    // half it did not look at.
-    // **每一個**宣稱，不是第一個。`--physical --a1` 會在同一個位址上印出兩段裝飾，而只檢查其中
-    // 一個，等於一道「在它沒看的那一半上放行」的守衛。
-    for claim in lc.claims {
-        try validateOneClaim(o, lc: lc, claim: claim)
+    guard !o.locationClaims.isEmpty else { return }
+    // EVERY claim on EVERY decorated address, not just the first or last.
+    // **每一個**帶裝飾位址上的**每一個**宣稱，不只是第一個或最後一個。
+    for lc in o.locationClaims {
+        for claim in lc.claims {
+            try validateOneClaim(o, lc: lc, claim: claim)
+        }
     }
 }
 
@@ -1375,6 +1387,34 @@ func runSelect(_ o: Options) throws {
     // 取自那個格點，而不是由紀錄號推導：推導的前提是「一筆一行」，而含內嵌換行的檔案會打破它。
     let firstLine = resuming ? ip.resumeLine : 1
 
+    func processRecord(_ r: Record) throws {
+        if searching {
+            let hits = matchesIn(r)
+            if !hits.isEmpty {
+                matchedCount += 1
+                if o.before > 0 {
+                    for b in ring where b.number > lastEmitted {
+                        try emitRecord(b, matches: [])
+                    }
+                    ring.removeAll(keepingCapacity: true)
+                }
+                try emitRecord(r, matches: hits)
+                afterRemaining = o.after
+            } else if afterRemaining > 0 {
+                try emitRecord(r, matches: [])
+                afterRemaining -= 1
+            } else if o.before > 0 {
+                ring.append(r)
+                if ring.count > o.before { ring.removeFirst() }
+                traceSkip(r, "no field matched; held as -B context")
+            } else {
+                traceSkip(r, "no field matched")
+            }
+        } else {
+            try emitRecord(r, matches: [])
+        }
+    }
+
     let parser = RecordParser(format: plan.format,
                               firstRecordNumber: firstRecord,
                               firstOffset: Int(ip.resumeOffset ?? 0),
@@ -1451,31 +1491,7 @@ func runSelect(_ o: Options) throws {
                 return true
             }
 
-            if searching {
-                let hits = matchesIn(r)
-                if !hits.isEmpty {
-                    matchedCount += 1
-                    if o.before > 0 {
-                        for b in ring where b.number > lastEmitted {
-                            try emitRecord(b, matches: [])
-                        }
-                        ring.removeAll(keepingCapacity: true)
-                    }
-                    try emitRecord(r, matches: hits)
-                    afterRemaining = o.after
-                } else if afterRemaining > 0 {
-                    try emitRecord(r, matches: [])
-                    afterRemaining -= 1
-                } else if o.before > 0 {
-                    ring.append(r)
-                    if ring.count > o.before { ring.removeFirst() }
-                    traceSkip(r, "no field matched; held as -B context")
-                } else {
-                    traceSkip(r, "no field matched")
-                }
-            } else {
-                try emitRecord(r, matches: [])
-            }
+            try processRecord(r)
             // Returning false here stops the read. `-mid a,b` never touches a
             // byte past record b, which is what makes it the cheapest range
             // operation on a huge file.
@@ -1570,7 +1586,7 @@ func runSelect(_ o: Options) throws {
         // 開始在兩種情況下都正確——而那只在「上面的取模用的是 `n`、且陣列永遠不會長過它」時成立。
         if tailFilled > 0 {
             for k in 0..<tailFilled {
-                try emitRecord(tailRing[(tailHead + k) % tailFilled], matches: matchesIn(tailRing[(tailHead + k) % tailFilled]))
+                try processRecord(tailRing[(tailHead + k) % tailFilled])
             }
         }
         try emitter.end(c, records: seen, matched: matchedCount)
@@ -1897,7 +1913,7 @@ func runEdit(_ o: Options) throws {
         var clash: [String] = []
         for (rn, ups) in updates {
             if let (a, b) = deleted(rn) {
-                for (c, _) in ups { clash.append("-update \(rn):\(c) with -delete \(a),\(b)") }
+                for (c, _) in ups { clash.append("-update \(rn):\(displayColumnToken(c)) with -delete \(a),\(b)") }
             }
         }
         for (rn, cols) in blanks {
@@ -2208,13 +2224,39 @@ func runEdit(_ o: Options) throws {
                     // 損壞的那一格，於是之後每一筆——密文完好、從未被碰過——也一起讀不回來。
                     // 而 log 會寫 `<redacted> -> <redacted>`，因為遮蔽依據的是檔案的宣告，
                     // 於是唯一那份「發生了什麼」的紀錄會把它掩蓋掉。W。
+                    // Check resolved-column collisions (alias duplicates like `1:2` vs
+                    // `1:name`, `-update` vs `-update-where`, and `-update` vs `-delete -cell`).
+                    // 檢查解析後欄位的衝突（別名重複如 `1:2` 與 `1:name`、`-update` 與
+                    // `-update-where`，以及 `-update` 與 `-delete -cell`）。
+                    for (rn, ups) in updates {
+                        var seenCols: [Int: String] = [:]
+                        for (c, _) in ups {
+                            let idx = try resolveColumn(c, header: headers[0])
+                            if let prev = seenCols[idx] {
+                                throw fault(
+                                    "-update \(rn):\(displayColumnToken(c)) targets the same cell as -update \(rn):\(displayColumnToken(prev)); the earlier one would have no effect and would still be reported as done",
+                                    "-update \(rn):\(displayColumnToken(c)) 與 -update \(rn):\(displayColumnToken(prev)) 指向同一個儲存格；較早的那一個不會有任何效果，卻仍會被回報為已完成")
+                            }
+                            seenCols[idx] = c
+                        }
+                        if let bcols = blanks[rn] {
+                            for bc in bcols {
+                                let idx = try resolveColumn(bc, header: headers[0])
+                                if let prev = seenCols[idx] {
+                                    throw fault(
+                                        "-update \(rn):\(displayColumnToken(prev)) and -delete -cell \(rn):\(displayColumnToken(bc)) target the same cell; the update would be blanked immediately and still be reported as done",
+                                        "-update \(rn):\(displayColumnToken(prev)) 與 -delete -cell \(rn):\(displayColumnToken(bc)) 指向同一個儲存格；更新會立刻被清空，卻仍會被回報為已完成")
+                                }
+                            }
+                        }
+                    }
                     let prot = protectedColumns(headers[0])
                     if !prot.columns.isEmpty {
                         var cellTargets: [String] = []
                         let protIdx = Set(prot.columns.map { $0.0 })
                         for (rn, ups) in updates {
                             for (c, _) in ups where protIdx.contains(try resolveColumn(c, header: headers[0])) {
-                                cellTargets.append("-update \(rn):\(c)")
+                                cellTargets.append("-update \(rn):\(displayColumnToken(c))")
                             }
                         }
                         for (rn, cols) in blanks {
@@ -2283,7 +2325,7 @@ func runEdit(_ o: Options) throws {
                         var clash: [String] = []
                         for (rn, ups) in updates {
                             for (c, _) in ups where drop.contains(try resolveColumn(c, header: headers[0])) {
-                                clash.append("-update \(rn):\(c)")
+                                clash.append("-update \(rn):\(displayColumnToken(c))")
                             }
                         }
                         for (rn, cols) in blanks {
@@ -2363,9 +2405,10 @@ func runEdit(_ o: Options) throws {
             if let rows = inserts[r.number] {
                 touched.insert(r.number)
                 for row in rows {
-                    let ins = try parseRowLiteral(row, format: plan.format,
+                    var ins = try parseRowLiteral(row, format: plan.format,
                                                   expected: expectedFields,
                                                   what: "-insert \(r.number)")
+                    if let h0 = headers.first { try applyTransform(transform, to: &ins, header: h0) }
                     // emitData, not emit: an inserted row is a record of the
                     // OUTPUT and has to be counted like one. Through emit it
                     // would move the offset and nothing else, so the index
@@ -2399,7 +2442,8 @@ func runEdit(_ o: Options) throws {
                     // row 0. Without a header the number is the name.
                     // 沒有標頭列的檔案也會走到這裡。讀第 0 列只是為了在稽核那一行裡「說出欄位的名字」，
                     // 那件事值得有，但不值得在沒有第 0 列時以 SIGTRAP 當掉。沒有標頭時，編號就是名字。
-                    let n = (headers.first.map { i < $0.count ? baseName(headerName($0.fields[i])) : "\(i + 1)" }) ?? "\(i + 1)"
+                    let hdr = addressHeader ?? headers.first
+                    let n = (hdr.map { i < $0.count ? baseName(headerName($0.fields[i])) : "\(i + 1)" }) ?? "\(i + 1)"
                     return "\(Logger.shared.nameForLog(n))=\(Logger.shared.redact(column: n, value: f.value))"
                 }.joined(separator: ", ")
                 Logger.shared.info("delete record \(r.number): \(contents)")
@@ -2429,6 +2473,10 @@ func runEdit(_ o: Options) throws {
                         // here too; without a header there is nothing else it can be. SN.
                         // -update-where 已解析好的位置（RQ）在這裡也是一個數字；沒有標頭時它不可能是別的。SN。
                         c = numeric - 1
+                        guard c < r.count else {
+                            throw fault("record \(r.number) has \(r.count) fields; there is no field \(c + 1)",
+                                        "第 \(r.number) 筆紀錄有 \(r.count) 欄；沒有第 \(c + 1) 欄")
+                        }
                         name = displayColumnToken(colToken)
                     } else {
                         throw fault("\(colToken): this file has no header row, so a column can only be addressed by NUMBER here",
@@ -2468,6 +2516,10 @@ func runEdit(_ o: Options) throws {
                         // here too; without a header there is nothing else it can be. SN.
                         // -update-where 已解析好的位置（RQ）在這裡也是一個數字；沒有標頭時它不可能是別的。SN。
                         c = numeric - 1
+                        guard c < r.count else {
+                            throw fault("record \(r.number) has \(r.count) fields; there is no field \(c + 1)",
+                                        "第 \(r.number) 筆紀錄有 \(r.count) 欄；沒有第 \(c + 1) 欄")
+                        }
                         name = displayColumnToken(colToken)
                     } else {
                         throw fault("\(colToken): this file has no header row, so a column can only be addressed by NUMBER here",
@@ -2533,21 +2585,15 @@ func runEdit(_ o: Options) throws {
                     "\(plan.describedPath)：預期 \(plan.headerRows) 列標頭，實際只有 \(headers.count) 列")
     }
 
-    for row in appends {
-        let rec = try parseRowLiteral(row, format: plan.format, expected: expectedFields,
-                                      what: "-append")
-        emitData(rec, fromInput: false)
-        total += 1
-        Logger.shared.info("append record \(total)")
-    }
-
     // Out of range is an ERROR, never "grow the file to fit". `-update 99:3`
     // on a 20-record file must fail rather than invent 79 empty records.
+    // Checked BEFORE `-append` increments `total`, so appending rows cannot
+    // mask an out-of-range edit on the input file.
     // Because the output is a temp file that is only renamed on success,
     // failing here leaves the original untouched.
     // 越界是錯誤，絕不是「自動長大」。在 20 筆的檔案上 `-update 99:3` 必須失敗，
-    // 而不是補出 79 筆空紀錄。由於輸出是成功才 rename 的暫存檔，此處失敗時
-    // 原檔完好。
+    // 而不是補出 79 筆空紀錄。在 `-append` 遞增 `total` **之前**檢查，避免追加列
+    // 遮蔽輸入檔上的越界編輯。由於輸出是成功才 rename 的暫存檔，此處失敗時原檔完好。
     var bad: [String] = []
     for k in inserts.keys where k > total { bad.append("-insert \(k)") }
     for (a, b) in deletes where a > total || (b != Int.max && b > total) {
@@ -2571,6 +2617,15 @@ func runEdit(_ o: Options) throws {
         throw fault(
             "\(bad.joined(separator: ", ")) is out of range; the file has \(total) records and csv2 does not create empty ones to fill the gap\(hint)",
             "\(bad.joined(separator: "、")) 超出範圍；本檔案有 \(total) 筆紀錄，csv2 不會補出空紀錄來填補\(hintZh)")
+    }
+
+    for row in appends {
+        var rec = try parseRowLiteral(row, format: plan.format, expected: expectedFields,
+                                      what: "-append")
+        if let h0 = headers.first { try applyTransform(transform, to: &rec, header: h0) }
+        emitData(rec, fromInput: false)
+        total += 1
+        Logger.shared.info("append record \(total)")
     }
 
     // Close the INPUT before the rename, not at function exit.
@@ -2943,31 +2998,23 @@ func runAppendFast(_ o: Options) throws {
         }
     }
 
+    // Validate and encode each appended record ONCE, keeping each record's
+    // exact byte offset and LF count so multi-line records and CRLF prefixes
+    // update the index accurately without scanning for the first LF.
+    // 對每一筆追加紀錄只驗證與編碼一次，同時記錄精確偏移量與 LF 數量，確保多行紀錄與
+    // CRLF 補行前綴都能正確更新索引。
     var payload = prefix
-    for e in o.edits {
-        guard case .append(let row) = e else { continue }
-        // Validate BEFORE writing. Unlike the rewrite path, where a failure
-        // just discards a temp file, here what is written cannot be taken back.
-        // 寫入之前先驗證。與重寫路徑不同——那裡失敗只是丟掉暫存檔，這裡寫下去
-        // 就收不回來了。
-        let rec = try parseRowLiteral(row, format: fmt, expected: expected, what: "-append")
-        // Same encoder as every other write path, so the fast path cannot
-        // drift away from the escaping rules.
-        // 與其他寫入路徑用同一個編碼器，快路徑因此不會偏離跳脫規則。
-        payload.append(contentsOf: terminated(FieldEncoder.encodeRecord(rec, format: fmt, preserveRaw: false)))
-    }
-
-    // Where each appended record will start, needed before the write so the
-    // index can be updated afterwards without a scan.
-    // 每一筆追加紀錄的起始位置，必須在寫入前算好，索引才能在事後無須掃描地更新。
-    var appendOffsets: [UInt64] = []
+    var encodedAppends: [(off: UInt64, lines: Int)] = []
     do {
         var at = size + UInt64(prefix.count)
         for e in o.edits {
             guard case .append(let row) = e else { continue }
-            appendOffsets.append(at)
             let rec = try parseRowLiteral(row, format: fmt, expected: expected, what: "-append")
-            at += UInt64(terminated(FieldEncoder.encodeRecord(rec, format: fmt, preserveRaw: false)).count)
+            let bytes = terminated(FieldEncoder.encodeRecord(rec, format: fmt, preserveRaw: false))
+            let lfCount = max(bytes.filter { $0 == BYTE_LF }.count, 1)
+            encodedAppends.append((off: at, lines: lfCount))
+            payload.append(contentsOf: bytes)
+            at += UInt64(bytes.count)
         }
     }
 
@@ -2980,7 +3027,15 @@ func runAppendFast(_ o: Options) throws {
     // O(1) 路徑刻意繞過建立其他備份的 runEdit。先完成全部驗證與編碼，再於第一次寫入正前方複製
     // 「追加前」的精確位元組。KG、T224。
     try h.close()
-    if o.backup { try makeInPlaceBackup(path) }
+    var appendBackupToUndo: String? = nil
+    var appendAborted = true
+    defer {
+        if appendAborted, let bk = appendBackupToUndo { try? FileManager.default.removeItem(atPath: bk) }
+    }
+    if o.backup {
+        try makeInPlaceBackup(path)
+        appendBackupToUndo = path + ".bak"
+    }
 
     // ONE write() through a descriptor opened O_APPEND. POSIX makes the offset
     // update and the write atomic there, so two concurrent appends cannot land
@@ -3021,6 +3076,7 @@ func runAppendFast(_ o: Options) throws {
         throw fault("cannot write to \(path): \(Platform.errorText(werr))",
                     "無法寫入 \(path)：\(Platform.errorText(werr))")
     }
+    appendAborted = false
     Logger.shared.info("append fast path: wrote \(payload.count) bytes to \(path) (file was \(size) bytes)")
 
     // Did another process append during this one? O_APPEND keeps both writes
@@ -3070,33 +3126,22 @@ func runAppendFast(_ o: Options) throws {
     // 換行數由上面那次掃描順手數好，因此這是精確值：以 LF 結尾的檔案有那麼多完整的行，
     // 下一筆從再下一行開始；不以 LF 結尾的檔案會得到那個補上的 LF 來把最後一行補完，
     // 而那正是 `prefix.count` 加進去的。
-    let firstAppendedLine = fileLineFeeds + 1 + prefix.count
+    // A CRLF prefix is 2 bytes (`\r\n`) but still completes only 1 line.
+    // CRLF 前綴佔 2 個位元組（`\r\n`），但仍只補完 1 行。
+    let prefixLFs = prefix.isEmpty ? 0 : 1
+    let firstAppendedLine = fileLineFeeds + 1 + prefixLFs
 
-    /// Walks the payload once, handing back each appended record's number,
-    /// offset, starting line and how many lines it occupies. Both the
-    /// extend-an-index and the build-an-index branch need exactly this, and
-    /// having it twice is how the two would drift apart.
-    /// 走過 payload 一次，交出每一筆被追加紀錄的編號、偏移量、起始行，以及它佔掉幾行。
-    /// 「延續索引」與「建立索引」兩條分支要的正好是同一份資料，寫兩次就是它們日後分岔的方式。
+    /// Walks the encoded records once, handing back each appended record's
+    /// number, offset, starting line and how many lines it occupies.
+    /// 走過已編碼紀錄一次，交出每一筆被追加紀錄的編號、偏移量、起始行，以及它佔掉幾行。
     func appendedRecords(startingAt firstNumber: Int) -> [(n: Int, off: UInt64, line: Int, lines: Int)] {
         var out: [(n: Int, off: UInt64, line: Int, lines: Int)] = []
         var line = firstAppendedLine
         var n = firstNumber
-        var cursor = prefix.count
-        for off in appendOffsets {
-            let start = cursor
-            var end = start
-            var seen = 0
-            while end < payload.count {
-                if payload[end] == BYTE_LF { seen += 1 }
-                end += 1
-                if seen == 1 && end > start { break }
-            }
-            let lines = payload[start..<end].filter { $0 == BYTE_LF }.count
-            out.append((n: n, off: off, line: line, lines: max(lines, 1)))
-            line += lines
+        for item in encodedAppends {
+            out.append((n: n, off: item.off, line: line, lines: item.lines))
+            line += item.lines
             n += 1
-            cursor = end
         }
         return out
     }
@@ -3148,8 +3193,7 @@ func runAppendFast(_ o: Options) throws {
         //
         // 數換行就夠了：每一筆被追加的紀錄都恰好以一個換行結尾，因此換行比筆數多，就代表
         // 至少有一筆在引號欄位裡帶著換行。
-        let lfInPayload = payload.filter { $0 == BYTE_LF }.count - prefix.count
-        if lfInPayload > appendOffsets.count {
+        if encodedAppends.contains(where: { $0.lines > 1 }) {
             idx.noEmbeddedNewlines = false
             Logger.shared.info(
                 "append: a record spans lines, so the index beside \(path) no longer claims one record per line")

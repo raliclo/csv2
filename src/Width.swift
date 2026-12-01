@@ -211,7 +211,8 @@ enum DisplayWidth {
     }
 
     static func ofScalar(_ v: UInt32) -> Int {
-        if v < 0x20 { return 0 }
+        if v >= 0x20 && v < 0x7F { return 1 }
+        if v < 0x20 || v == 0x7F || (v >= 0x80 && v <= 0x9F) { return 0 }
         if inRanges(v, zeroRanges) { return 0 }
         if inRanges(v, wideRanges) { return 2 }
         return 1

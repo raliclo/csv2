@@ -72,7 +72,10 @@ enum ChaCha20 {
             let n = min(64, data.count - offset)
             for i in 0..<n { out[offset + i] = data[offset + i] ^ ks[i] }
             offset += n
-            block &+= 1
+            if offset < data.count {
+                precondition(block < UInt32.max, "ChaCha20 32-bit block counter overflow (RFC 8439 §2.4)")
+                block += 1
+            }
         }
         return out
     }

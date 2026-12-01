@@ -594,6 +594,7 @@ public final class RecordParser {
     }
 
     public func feed(_ chunk: [UInt8]) throws {
+        if stopped { return }
         var bytes = chunk
         if !bomDone {
             bomPending.append(contentsOf: bytes)
@@ -672,6 +673,16 @@ public final class RecordParser {
                 try endRecord()
                 return
             }
+            // A bare CR immediately after a closing quote (not followed by LF)
+            // is an unexpected byte after a closing quote, never part of the
+            // closed field.
+            // 結尾引號後緊接孤立的 CR（後面不是 LF）屬於結尾引號後的非預期位元組，
+            // 絕不是已關閉欄位的一部分。
+            if state == .afterQuoted {
+                throw fault(
+                    "\(faultAt), field \(fields.count + 1): unexpected byte after a closing quote (0x0d)",
+                    "\(faultAtZh) 第 \(fields.count + 1) 欄：結尾引號後出現非預期位元組（0x0d）")
+            }
             // A lone CR is data. Treating it as a separator would corrupt any
             // value that legitimately contains one.
             // 孤立的 CR 是資料。把它當分隔符會破壞任何合法含有它的值。
@@ -679,6 +690,7 @@ public final class RecordParser {
             crAsDataCount += 1
             try refuseCRInHeader()
             try appendDataByte(BYTE_CR)
+            if state == .fieldStart { state = .unquoted }
         }
 
         switch state {
@@ -1073,7 +1085,12 @@ public final class RecordParser {
                 // gives an address that resolves to nothing in -get.
                 // 資料紀錄號，與 faultAt 的算法一致（第 38 回合，CC）：原始的
                 // `recordsEmitted + 1` 含標頭列，給出的位址打回 `-get` 會解不出來。
-                let n = max(1, recordsEmitted + 1 - format.headerRows)
+                if recordsEmitted < format.headerRows {
+                    throw fault(
+                        "\(faultAt): the input ends inside a quoted field -- the closing quote is missing. The record is incomplete; pass --truncate-partial to discard it.",
+                        "\(faultAtZh)：輸入在引號欄位內就結束了——缺少收尾的引號。該紀錄不完整；要丟棄它請給 --truncate-partial。")
+                }
+                let n = recordsEmitted + 1 - format.headerRows
                 throw fault(
                     "record \(n): the input ends inside a quoted field -- the closing quote is missing. The record is incomplete; pass --truncate-partial to discard it.",
                     "第 \(n) 筆：輸入在引號欄位內就結束了——缺少收尾的引號。該紀錄不完整；要丟棄它請給 --truncate-partial。")
@@ -1240,7 +1257,7 @@ public final class ByteSink {
     /// 每個 sink 實際寫出所用的描述子——也是它唯一用來寫出的東西。不用 FileHandle：
     /// Windows 不會從它交出描述子，而 FileHandle.write 對「寫入失敗」的回答是一個沒有人接的
     /// 例外。DV、EE。
-    private let writeFD: Int32?
+    private var writeFD: Int32?
     private let tmpPath: String?
     private let finalPath: String?
     private var closed = false
@@ -1386,7 +1403,7 @@ public final class ByteSink {
         let whatZh = tmpPath != nil ? (finalPath ?? "輸出檔")
                                     : (pipeSafeFD == 2 ? "標準錯誤" : "標準輸出")
         if let tmp = tmpPath {
-            if let fd = writeFD { Platform.closeFD(fd) }
+            if let fd = writeFD { writeFD = nil; Platform.closeFD(fd) }
             try? FileManager.default.removeItem(atPath: tmp)
             Platform.forgetTemp()
         }
@@ -1417,7 +1434,7 @@ public final class ByteSink {
                 // 丟棄呼叫端已經成功產生的資料。
                 Logger.shared.warn("could not flush \(tmp) to disk before renaming; the write is atomic for readers but may not survive a crash")
             }
-            if let fd = writeFD { Platform.closeFD(fd) }
+            if let fd = writeFD { writeFD = nil; Platform.closeFD(fd) }
             // POSIX rename(2), not FileManager.replaceItemAt. rename is the
             // primitive the design actually calls for -- atomic within a
             // filesystem, so a reader either sees the whole old file or the
@@ -1473,7 +1490,7 @@ public final class ByteSink {
     func abort() {
         closed = true
         if let tmp = tmpPath {
-            if let fd = writeFD { Platform.closeFD(fd) }
+            if let fd = writeFD { writeFD = nil; Platform.closeFD(fd) }
             try? FileManager.default.removeItem(atPath: tmp)
             Platform.forgetTemp()
         }

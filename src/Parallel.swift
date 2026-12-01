@@ -62,7 +62,7 @@ func parallelMinBytes() -> Int {
     // acceptance condition. Set it above the file size to disable.
     // 可覆寫，讓這條邏輯不需要 16 MiB 的 fixture 就能測試，也讓「與單執行緒比對」
     // 這個驗收條件能強制走單執行緒路徑。設成大於檔案大小即可停用。
-    if let v = ProcessInfo.processInfo.environment["CSV2_PARALLEL_MIN_BYTES"], let n = Int(v) {
+    if let v = ProcessInfo.processInfo.environment["CSV2_PARALLEL_MIN_BYTES"], let n = Int(v), n >= 0 {
         return n
     }
     return 16 * 1024 * 1024
@@ -142,6 +142,7 @@ func parallelDeclineReason(_ o: Options, format: Format) -> String? {
     if o.head != nil || o.tail != nil || o.mid != nil { return "-head/-tail/-mid" }
     if o.encryptCols != nil || o.decryptCols != nil || o.hashCols != nil { return "a transform" }
     if !o.edits.isEmpty { return "an edit" }
+    if o.truncatePartial { return "--truncate-partial" }
     guard let path = o.input else { return "stdin (the file must be seekable)" }
     if workerCount() <= 1 { return "one core" }
     // RU. Each worker opens its own handle, and on Linux libdispatch traps
@@ -357,6 +358,10 @@ private func planChunks(path: String, from headEnd: UInt64, size: UInt64) throws
     // 錯誤的位址上回報正確的儲存格——而那看起來完全合理。
     var running = 1
     for i in spans.indices {
+        guard spans[i].start <= spans[i].end else {
+            throw fault("\(path) changed while planning parallel chunks",
+                        "\(path) 在規劃平行區塊期間被改動了")
+        }
         h.seek(toFileOffset: spans[i].start)
         var remaining = Int(spans[i].end - spans[i].start)
         // The pool is the point, not the read. This loop walks the WHOLE file
@@ -384,6 +389,10 @@ private func planChunks(path: String, from headEnd: UInt64, size: UInt64) throws
             }
             if n == 0 { break }
             remaining -= n
+        }
+        if remaining > 0 {
+            throw fault("\(path) is shorter than when the search began; it changed while being read",
+                        "\(path) 比搜尋開始時短；它在讀取期間被改動了")
         }
         // A last record with no final newline is a record too; counting LFs
         // alone made --json's meta say one fewer than were matched. RX.

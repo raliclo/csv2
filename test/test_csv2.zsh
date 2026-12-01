@@ -8053,18 +8053,11 @@ assert_contains "$("$CSV2" -contains caf -i "$TMP/t164.csv")" "<non-UTF-8: 63 61
 assert_fails "T164c --json refuses them / --json 拒絕它們" -- \
     "$CSV2" -r -t --json -i "$TMP/t164.csv"
 
-# -md substitutes, and the README says so rather than claiming otherwise.
-# -md 會替換，而 README 現在照實寫，不再宣稱相反的事。
-# Hex, not `od -c`: some od renders the replacement character as a glyph plus
-# `** **`, so an octal probe finds nothing and measures od, not the bytes.
-# 用十六進位，不用 `od -c`：有的 od 會把替換字元印成一個字形加上 `** **`，於是八進位的探測
-# 什麼也找不到，量到的是 od 而不是那些位元組。
-_t164_md=$("$CSV2" -r -t -md -i "$TMP/t164.csv" | od -A n -t x1 | tr -s ' ')
-if [[ $_t164_md == *"ef bf bd"* ]]; then
-    ok "T164d while -md substitutes U+FFFD, as a rendering does / 而 -md 會換成 U+FFFD——算繪就是這樣"
-else
-    bad "T164d -md produced: $_t164_md / -md 的輸出如上"
-fi
+# -md refuses non-UTF-8 bytes just like --json: Markdown is UTF-8 text and
+# substituting U+FFFD would silently destroy bytes.
+# -md 與 --json 一樣拒絕非 UTF-8 位元組：Markdown 是 UTF-8 文字，換成 U+FFFD 會靜默毀損位元組。
+assert_fails "T164d while -md refuses non-UTF-8 bytes rather than substituting U+FFFD / 而 -md 會拒絕非 UTF-8 位元組而非換成 U+FFFD" -- \
+    "$CSV2" -r -t -md -i "$TMP/t164.csv"
 
 # ---------------------------------------------------------------------
 # T139 -- combinations nobody enumerated.
@@ -19285,6 +19278,80 @@ if ln -s "$TMP/t229_target.csv" "$TMP/t229_link.csv" 2>/dev/null; then
 else
     T229_SKIPPED=1
     skipt "T229 symlink backup semantics / symlink 備份語意 (symlinks unavailable / 無法建立 symlink)"
+fi
+
+# ---------------------------------------------------------------------
+# T325 — code-review regression guards: bare CR after closing quote / at
+# field start, -add-column + -insert/-append refusal, -insert/-append with
+# -hash, -append masking out-of-range edits, headerless out-of-range column,
+# -tail + -contains filtering, Markdown U+3000 & trailing \, Markdown
+# -add-column separator width, --filter on edit, bare "json" error format,
+# and redactedColumns preservation across -hash + -delete.
+# T325 —— 程式碼審查回歸防護。
+# ---------------------------------------------------------------------
+printf 'a,b\n"foo"\r,bar\n' > "$TMP/t325_cr1.csv"
+assert_fails "T325a bare CR after closing quote is refused / 結尾引號後孤立 CR 被拒絕" -- \
+    "$CSV2" -r -i "$TMP/t325_cr1.csv"
+
+printf 'a,b\nx,\r"b"\n' > "$TMP/t325_cr2.csv"
+assert_eq "$("$CSV2" -get 1:2 -i "$TMP/t325_cr2.csv")" $'\r"b"' \
+    "T325b bare CR at field start does not enter quoted state mid-field / 欄位開頭孤立 CR 不會中途進入引號狀態"
+
+printf 'a,b\n1,2\n3,4\n' > "$TMP/t325_base.csv"
+assert_fails "T325c -add-column cannot be combined with -insert / -add-column 不可與 -insert 併用" -- \
+    "$CSV2" -add-column 3 c -insert 1 'x,y' -i "$TMP/t325_base.csv" -o "$TMP/t325_out1.csv"
+assert_fails "T325d -add-column cannot be combined with -append / -add-column 不可與 -append 併用" -- \
+    "$CSV2" -add-column 3 c -append 'x,y' -i "$TMP/t325_base.csv" -o "$TMP/t325_out2.csv"
+
+"$CSV2" -insert 1 'k,secretval' -hash b -i "$TMP/t325_base.csv" -o "$TMP/t325_hashed.csv" 2>/dev/null
+_t325_h=$(cell "$TMP/t325_hashed.csv" 1 2)
+if [[ -n $_t325_h && $_t325_h != secretval ]]; then
+    ok "T325e -insert combined with -hash hashes the inserted row / -insert 搭配 -hash 會雜湊插入的列"
+else
+    bad "T325e inserted row was not hashed (got [$_t325_h]) / 插入列未被雜湊"
+fi
+
+assert_fails "T325f -append cannot mask an out-of-range -update / -append 不可遮蔽越界的 -update" -- \
+    "$CSV2" -update 3:1 NEW -append '5,6' -i "$TMP/t325_base.csv" -o "$TMP/t325_out3.csv"
+
+printf 'line1\nline2\n' > "$TMP/t325_plain"
+assert_fails "T325g out-of-range column on headerless file fails cleanly (no SIGTRAP) / 無標頭檔案越界欄號乾淨報錯而非 SIGTRAP" -- \
+    "$CSV2" -update 1:99 foo -i "$TMP/t325_plain" -o "$TMP/t325_plain_out"
+
+_t325_tail=$("$CSV2" -tail 2 -contains NOTPRESENT --filter -i "$TMP/t325_base.csv" 2>/dev/null)
+assert_eq "$_t325_tail" "" \
+    "T325h -tail N -contains --filter emits nothing when no tail record matches / -tail N -contains --filter 無命中時不輸出"
+
+printf 'a,b\n1,\xe3\x80\x80中文\xe3\x80\x80\n' > "$TMP/t325_u3000.csv"
+"$CSV2" -r -t -md -i "$TMP/t325_u3000.csv" -o "$TMP/t325_u3000.md" 2>/dev/null
+assert_eq "$("$CSV2" -get 1:2 -i "$TMP/t325_u3000.md")" $'\xe3\x80\x80中文\xe3\x80\x80' \
+    "T325i Markdown round-trip preserves leading/trailing U+3000 fullwidth space / Markdown 往返保留前後全形空白 U+3000"
+
+printf '|a|b|\n|---|---|\n|foo\\ |bar|\n' > "$TMP/t325_trail_bs.md"
+assert_fails "T325j Markdown refuses a trailing lone backslash in a cell / Markdown 拒絕儲存格尾端孤立反斜線" -- \
+    "$CSV2" -r -i "$TMP/t325_trail_bs.md"
+
+printf '|a|b|\n|---|---|\n|1|2|\n' > "$TMP/t325_md_add.md"
+"$CSV2" -add-column 3 c -md -t -i "$TMP/t325_md_add.md" --in-place 2>/dev/null
+assert_eq "$(sed -n '2p' "$TMP/t325_md_add.md")" "|---|---|---|" \
+    "T325k Markdown -add-column updates separator width under preserve style / Markdown -add-column 在 preserve 樣式下更新分隔列欄數"
+
+assert_fails "T325l --filter is refused on edit verbs without -contains / 編輯動詞無 -contains 時拒絕 --filter" -- \
+    "$CSV2" -update 1:1 X --filter -i "$TMP/t325_base.csv" -o "$TMP/t325_out4.csv"
+
+_t325_jerr=$("$CSV2" -contains json -i "$TMP/t325_missing.csv" 2>&1 || true)
+if [[ $_t325_jerr != "{"* ]]; then
+    ok "T325m bare 'json' search needle does not switch stderr errors to JSON / 裸字串 'json' 搜尋詞不會讓錯誤切換為 JSON"
+else
+    bad "T325m bare 'json' triggered JSON error output: $_t325_jerr / 誤觸發 JSON 錯誤輸出"
+fi
+
+printf 'id,secret:hash,email\n1,deadbeef,a@b.c\n2,cafebabe,d@e.f\n' > "$TMP/t325_redact.csv"
+"$CSV2" -hash email -delete 1 -i "$TMP/t325_redact.csv" -o "$TMP/t325_redact_out.csv" -log "$TMP/t325_redact.log" 2>/dev/null
+if ! grep -qF "deadbeef" "$TMP/t325_redact.log"; then
+    ok "T325n -hash preserves existing protected columns in log redaction / -hash 保留既有受保護欄位的日誌遮蔽"
+else
+    bad "T325n already-protected column leaked into log / 既有受保護欄位洩漏至日誌"
 fi
 
 # T229's flag is consumed HERE, not in the block above, because T229 RUNS after

@@ -569,6 +569,7 @@ final class MarkdownEmitter: RecordEmitter {
     private let sink: ByteSink
     private var wroteHeader = false
     private let pretty: Bool
+    private let prettyMaxBytes: Int
     /// Only used by --pretty. Column widths cannot be known until every row
     /// has been seen, so aligning means holding the table. That is the trade
     /// the flag makes, and it is why it is not the default.
@@ -589,13 +590,22 @@ final class MarkdownEmitter: RecordEmitter {
         self.sink = sink
         self.pretty = pretty
         self.layout = layout
+        if let v = ProcessInfo.processInfo.environment["CSV2_PRETTY_MAX_BYTES"], let n = Int(v), n > 0 {
+            self.prettyMaxBytes = n
+        } else {
+            self.prettyMaxBytes = 16 * 1024 * 1024
+        }
     }
 
-    private func prettyLimit() -> Int {
-        if let v = ProcessInfo.processInfo.environment["CSV2_PRETTY_MAX_BYTES"], let n = Int(v) {
-            return n
+    private func prettyLimit() -> Int { prettyMaxBytes }
+
+    private func carry(_ bytes: [UInt8], where_: String, whereZh: String) throws -> String {
+        guard MarkdownOut.canCarry(bytes) else {
+            throw fault(
+                "-md cannot carry non-UTF-8 bytes in \(where_) (Markdown is UTF-8 text; substituting U+FFFD would lose bytes silently). Convert the input to UTF-8 first, e.g. iconv -f <encoding> -t UTF-8",
+                "-md 無法在 \(whereZh) 承載非 UTF-8 位元組（Markdown 是 UTF-8 文字；換成 U+FFFD 會靜默遺失位元組）。請先將輸入轉成 UTF-8，例如 iconv -f <編碼> -t UTF-8")
         }
-        return 16 * 1024 * 1024
+        return MarkdownOut.cell(bytes)
     }
 
     func begin(_ ctx: EmitContext) throws {
@@ -627,9 +637,13 @@ final class MarkdownEmitter: RecordEmitter {
             // already present both languages side by side.
             // Markdown 表格只有一列標頭而 .csv2 有兩列。以 <br> 併入同一個
             // 儲存格，與本專案文件雙語並列的既有習慣一致。
-            let en = MarkdownOut.cell(ctx.headers[0].fields[i].value)
+            let en = try carry(ctx.headers[0].fields[i].value,
+                               where_: "header row 0a, field \(i + 1)",
+                               whereZh: "標頭第 0a 列第 \(i + 1) 欄")
             if ctx.headers.count > 1 && i < ctx.headers[1].count {
-                let zh = MarkdownOut.cell(ctx.headers[1].fields[i].value)
+                let zh = try carry(ctx.headers[1].fields[i].value,
+                                   where_: "header row 0b, field \(i + 1)",
+                                   whereZh: "標頭第 0b 列第 \(i + 1) 欄")
                 // --zh Chinese only, --en English only, neither merges both.
                 // --zh 只取中文、--en 只取英文，都不給則兩者合併。
                 names.append(ctx.zh ? zh : (ctx.enOnly ? en : "\(en)<br>\(zh)"))
@@ -671,7 +685,14 @@ final class MarkdownEmitter: RecordEmitter {
         // 每個儲存格都會經過 Foundation（MarkdownOut.cell），在 Darwin 上它留下的 autoreleased 物件
         // 要等 pool 排空才會釋放；這裡沒有 pool 時，串流的 -md 會把它們留到整趟執行結束，在 macOS
         // x86_64 上 3.3 MB 的輸入多了約 10 MB（SP，T19d）。
-        cells.append(contentsOf: Platform.drainingPool { r.fields.map { MarkdownOut.cell($0.value) } })
+        let rendered: [String] = try Platform.drainingPool {
+            try r.fields.enumerated().map { (i, f) in
+                try carry(f.value,
+                          where_: "record \(r.number), field \(i + 1)",
+                          whereZh: "第 \(r.number) 筆第 \(i + 1) 欄")
+            }
+        }
+        cells.append(contentsOf: rendered)
         if pretty {
             for c in cells { bufferedBytes += c.utf8.count }
             // Refuse above the limit rather than try and get killed. --pretty
@@ -1041,7 +1062,7 @@ func buildTransform(_ o: Options, headers: [Record]) throws -> CellTransform {
                             "欄位 \(baseName(name)) 已經是雜湊過的")
             }
         }
-        Logger.shared.redactedColumns = Set(cols.map { baseName(headerName(header.fields[$0])) })
+        Logger.shared.redactedColumns.formUnion(cols.map { baseName(headerName(header.fields[$0])) })
         // A key turns SHA-256 into HMAC-SHA256. Both are deterministic, so
         // either way equal values still compare equal -- the difference is
         // whether someone without the key can build a dictionary of hashes and
@@ -1097,7 +1118,7 @@ func buildTransform(_ o: Options, headers: [Record]) throws -> CellTransform {
         let key = KeySource.derive(material: material.bytes, salt: salt)
         let fp = KeySource.fingerprint(key)
         let names = cols.map { baseName(headerName(header.fields[$0])) }
-        Logger.shared.redactedColumns = Set(names)
+        Logger.shared.redactedColumns.formUnion(names)
         Logger.shared.info("encrypting columns \(names.joined(separator: ",")) with key \(material.path) (fingerprint \(fp))")
         return .encrypt(columns: cols, key: key, fingerprint: fp, salt: salt, names: names)
     }
@@ -1151,7 +1172,7 @@ func buildTransform(_ o: Options, headers: [Record]) throws -> CellTransform {
         // -decrypt too. Round 40, defect UU.
         // 與 -encrypt、-hash 一樣要記錄：解密是把資料拿出來，而「誰用哪一把金鑰把這一欄打開了」
         // 正是日後有人會來找的那一行。README 的 log 表也為 -decrypt 承諾了指紋。第 40 回合，缺陷 UU。
-        Logger.shared.redactedColumns = Set(names)
+        Logger.shared.redactedColumns.formUnion(names)
         Logger.shared.info("decrypting columns \(names.joined(separator: ",")) with key \(material.path) (fingerprint \(fps.joined(separator: ",")))")
         return .decrypt(columns: cols, keys: keys, names: names)
     }

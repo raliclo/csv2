@@ -124,7 +124,7 @@ struct Options {
     var getCell: (Int, String)?
     /// The claim a printed address carried, and which record it was about.
     /// 一個印出來的位址所帶的宣稱，以及它講的是哪一筆紀錄。
-    var locationClaim: (record: Int, column: String, claims: [LocationClaim], flag: String)?
+    var locationClaims: [(record: Int, column: String, claims: [LocationClaim], flag: String)] = []
 
     var edits: [EditVerb] = []
     var cellModifier = false
@@ -559,7 +559,7 @@ func parseArgs(_ argv: [String]) throws -> Options {
             try once("--search-cell")
             var claims: [LocationClaim] = []
             let (record, column) = try parseCellAddress(try needData(arg), flag: "--search-cell", claims: &claims)
-            if !claims.isEmpty { o.locationClaim = (record: record, column: column, claims: claims, flag: "--search-cell") }
+            if !claims.isEmpty { o.locationClaims.append((record: record, column: column, claims: claims, flag: "--search-cell")) }
             o.searchScopeFlags += 1
             o.searchScope = .cell(record: record, column: column)
         case "search-row":
@@ -724,7 +724,7 @@ func parseArgs(_ argv: [String]) throws -> Options {
             let verb = try parseDelete(spec, cell: o.cellModifier, col: o.colModifier,
                                        argvTail: argv, index: i, claims: &delClaims)
             if !delClaims.isEmpty, case .deleteCell(let dr, let dc) = verb {
-                o.locationClaim = (record: dr, column: dc, claims: delClaims, flag: "-delete -cell")
+                o.locationClaims.append((record: dr, column: dc, claims: delClaims, flag: "-delete -cell"))
             }
             o.edits.append(verb)
             o.cellModifier = false; o.colModifier = false
@@ -740,7 +740,7 @@ func parseArgs(_ argv: [String]) throws -> Options {
             // 說明留在那裡，不要在這裡另寫一份各動詞自己的版本。
             var getClaims: [LocationClaim] = []
             o.getCell = try parseCellAddress(addr, flag: arg, claims: &getClaims)
-            if !getClaims.isEmpty, let g = o.getCell { o.locationClaim = (record: g.0, column: g.1, claims: getClaims, flag: arg) }
+            if !getClaims.isEmpty, let g = o.getCell { o.locationClaims.append((record: g.0, column: g.1, claims: getClaims, flag: arg)) }
             o.cellModifier = false; o.colModifier = false
         case "update":
             let addr = try need(arg)
@@ -749,7 +749,7 @@ func parseArgs(_ argv: [String]) throws -> Options {
             let val = literal ?? ""
             var upClaims: [LocationClaim] = []
             let (r, c) = try parseCellAddress(addr, flag: arg, claims: &upClaims)
-            if !upClaims.isEmpty { o.locationClaim = (record: r, column: c, claims: upClaims, flag: arg) }
+            if !upClaims.isEmpty { o.locationClaims.append((record: r, column: c, claims: upClaims, flag: arg)) }
             o.edits.append(.update(record: r, column: c, value: val))
             o.cellModifier = false; o.colModifier = false
         case "update-where":
@@ -1330,6 +1330,17 @@ func validate(_ o: inout Options) throws {
     // 某個形狀的字面值。是哪一個——輸入的，還是少一欄的輸出的？兩種讀法都說得通，
     // 因此無論選哪一個，對寫下這行的人裡有一半而言都會是靜默的錯。分成兩道指令，
     // 各自只有一個形狀。
+    if o.edits.contains(where: { if case .addColumn = $0 { return true }; return false }) {
+        for e in o.edits {
+            switch e {
+            case .insert, .append:
+                throw usageError(
+                    "-add-column cannot be combined with -insert or -append: the literal row would have to match either the old shape or the new one, and there is no way to tell which was meant. Run them as two commands.",
+                    "-add-column 不可與 -insert／-append 併用：那一列字面值必須符合舊形狀或新形狀其中之一，而無法判斷是哪一個。請分成兩道指令執行。")
+            default: break
+            }
+        }
+    }
     if o.edits.contains(where: { if case .deleteColumn = $0 { return true }; return false }) {
         for e in o.edits {
             switch e {
@@ -1974,7 +1985,7 @@ func validate(_ o: inout Options) throws {
             "-rownum adds a column and --json names fields instead of numbering them, so it would be ignored; --json already carries the record number in its `record` key",
             "-rownum 加的是一欄，而 --json 是替欄位命名、不是替它們編號，因此它會被忽略；--json 本來就以 `record` 鍵帶著紀錄號")
     }
-    if o.contains == nil && o.filter && o.edits.isEmpty {
+    if o.contains == nil && o.filter {
         throw usageError("--filter needs -contains", "--filter 需要搭配 -contains")
     }
     // --normalize decides how a SEARCH compares, and nothing else reads it,
@@ -2038,7 +2049,7 @@ func validate(_ o: inout Options) throws {
         // （第 11 階段，2a）。要放寬這個例外，得先替新情況補上那段算繪：一般的編輯路徑是透過
         // FieldEncoder 寫 CSV 位元組的，少了它，那次執行會回報成功、然後把 CSV 寫進一個叫 `.md`
         // 的檔案。
-        if o.markdown, let destination = o.output ?? o.input,
+        if o.markdown, !o.useStdout, let destination = o.output ?? o.input,
            destination.lowercased().hasSuffix(".md") {
             // Markdown edits are rendered through MarkdownEmitter after the
             // CSV edit pass; the destination must also declare Markdown.
@@ -2532,17 +2543,29 @@ func openInput(_ o: Options) throws -> InputPlan {
         // 一個沒有宣告性後綴的檔案**本來就**逐行讀，因此對它指定 `--headers 0` 必須是**無操作**，
         // 正如 `--help` 所承諾。若落進 `.csv`，第一行會決定欄數，之後任何含逗號的一行都會失敗。
         // 上方 stdin 與 `.md` 兩條路也把 0 對應到 `.lines`；三處要保持一致。
-        if let h = o.headersOverride {
-            return InputPlan(format: h == 0 ? .lines : (h == 2 ? .csv2 : .csv),
-                             headerRows: h,
-                             source: try ByteSource(path: path), describedPath: path)
-        }
-        return InputPlan(format: .lines, headerRows: 0,
+        let resolved = resolveFormat(path: path, headersOverride: o.headersOverride)
+        return InputPlan(format: resolved.format,
+                         headerRows: resolved.headerRows,
                          source: try ByteSource(path: path), describedPath: path)
     }
     let h = o.headersOverride ?? fmt.headerRows
     return InputPlan(format: fmt, headerRows: h,
                      source: try ByteSource(path: path), describedPath: path)
+}
+
+/// Shared format and header-row resolution for a file path + `--headers`.
+/// Used by both `openInput` and `runAppendFast` so the O(1) append path can
+/// never drift on suffix-less files with `--headers 1` or `--headers 2`.
+/// 檔案路徑與 `--headers` 的共用格式與標頭列數解析。`openInput` 與 `runAppendFast`
+/// 共用此函式，避免 O(1) 追加路徑在無副檔名加 `--headers 1|2` 時與一般路徑分岔。
+func resolveFormat(path: String, headersOverride: Int?) -> (format: Format, headerRows: Int) {
+    if let fmt = Format.from(path: path) {
+        return (fmt, headersOverride ?? fmt.headerRows)
+    }
+    if let h = headersOverride {
+        return (h == 0 ? .lines : (h == 2 ? .csv2 : .csv), h)
+    }
+    return (.lines, 0)
 }
 
 /// `.csv2` guarantees one record per line, LF-terminated, so a file that does
@@ -2938,62 +2961,76 @@ private func loggedArg(_ a: String) -> String {
 /// 記成 `x\\y`，而不是 `x\\\\y`。在這裡跳脫反斜線，讀者才分得出「打進去的 `\n`」
 /// （記成 `\\n`）與「真正的換行」（記成 `\n`）；只靠 `lineEscape`，兩者都會印成 `\n`。
 func sanitizedCommandLine(_ argv: [String]) -> String {
+    let hasExternalValue = argv.contains {
+        let f = normalizeFlag($0)
+        return f == "value-file" || f == "value-stdin"
+    }
     var out: [String] = []
     var i = 0
+    /// Consume one value argument at `idx`, skipping a `--` escape marker so
+    /// `-update 1:2 -- -secret` never logs `-secret` in the clear.
+    /// 吃掉 `idx` 位置的一個值引數，若前面有 `--` 則一併跳過，避免
+    /// `-update 1:2 -- -secret` 把 `-secret` 明文寫進 log。
+    func consumeValue(_ idx: Int, placeholder: String) -> Int {
+        guard idx < argv.count else { return idx }
+        if argv[idx] == "--" {
+            out.append("--")
+            if idx + 1 < argv.count {
+                out.append(placeholder)
+                return idx + 2
+            }
+            return idx + 1
+        }
+        out.append(placeholder)
+        return idx + 1
+    }
     while i < argv.count {
         let a = argv[i]
         out.append(loggedArg(a))
         switch normalizeFlag(a) {
         case "update":
-            // keep the address, drop the value / 保留位址，去掉值
             if i + 1 < argv.count { out.append(loggedArg(argv[i + 1])) }
-            // ...unless the value did not come from the command line at all.
-            //
-            // `--value-file` and `--value-stdin` stand WHERE a value would
-            // stand, and replacing them with `<value>` would record a run that
-            // did not happen: `--value-file`'s path would be emitted as a bare
-            // token after `<value>`, and `--value-stdin` would leave a line
-            // identical to a literal-value update, so the trail could not say
-            // where the value came from. LY.
-            //
-            // The exception is by NAME, not by "looks like a flag". A literal
-            // value may legitimately begin with `-` (`-update 1:2 -5`), and
-            // treating any dash-leading token as a flag would print it in the
-            // clear -- the opposite failure, and the worse one.
-            //
-            // ……除非那個值根本不是從命令列來的。
-            //
-            // `--value-file` 與 `--value-stdin` 站的正是「值」會站的位置，而把它們換成 `<value>`，
-            // 記下的會是一次**沒有發生過**的執行：`--value-file` 的路徑會以裸 token 印在 `<value>`
-            // 後面，而 `--value-stdin` 會留下一行與「用字面值更新」完全相同的紀錄，於是那份軌跡說不出
-            // 「值從哪裡來」。LY。
-            //
-            // 這個例外是**依名字**，不是依「看起來像旗標」。一個字面值合法地可以用 `-` 開頭
-            //（`-update 1:2 -5`），而把任何以 dash 開頭的 token 當成旗標，會把它明文印出來
-            // ——那是反方向的失敗，而且更嚴重。
             if i + 2 < argv.count {
                 let next = normalizeFlag(argv[i + 2])
                 if next == "value-file" || next == "value-stdin" {
                     out.append(argv[i + 2])
+                    i += 3
+                } else if hasExternalValue && argv[i + 2].hasPrefix("-") && argv[i + 2] != "--" {
+                    // `--value-file`/`--value-stdin` appeared elsewhere on the
+                    // command line, so this token is the next flag, not a value.
+                    // `--value-file`／`--value-stdin` 出現在命令列他處，此 token 是下一個旗標。
+                    i += 2
                 } else {
-                    out.append("<value>")
+                    i = consumeValue(i + 2, placeholder: "<value>")
                 }
+            } else {
+                i += 2
             }
-            i += 3
             continue
         case "update-where":
-            if i + 1 < argv.count { out.append("<old>") }
-            if i + 2 < argv.count { out.append("<value>") }
-            i += 3
+            var nextIdx = consumeValue(i + 1, placeholder: "<old>")
+            nextIdx = consumeValue(nextIdx, placeholder: "<value>")
+            i = nextIdx
             continue
         case "insert":
             if i + 1 < argv.count { out.append(loggedArg(argv[i + 1])) }
-            if i + 2 < argv.count { out.append("<row>") }
-            i += 3
+            i = consumeValue(i + 2, placeholder: "<row>")
             continue
         case "append":
-            if i + 1 < argv.count { out.append("<row>") }
-            i += 2
+            i = consumeValue(i + 1, placeholder: "<row>")
+            continue
+        case "add-column":
+            // -add-column N NAME [VALUE]
+            if i + 1 < argv.count { out.append(loggedArg(argv[i + 1])) }
+            if i + 2 < argv.count { out.append(loggedArg(argv[i + 2])) }
+            if i + 3 < argv.count {
+                let tok = argv[i + 3]
+                if tok == "--" || !tok.hasPrefix("-") {
+                    i = consumeValue(i + 3, placeholder: "<value>")
+                    continue
+                }
+            }
+            i += 3
             continue
         default:
             i += 1
@@ -3083,14 +3120,15 @@ func main() -> Int32 {
         // 與 log 那一行同理，而且它自己還有一個承諾：stderr 上的錯誤在文件裡是「恰好兩行」，
         // 英文在前中文在後。不跳脫的話，一個含換行的欄名會讓它變成四行，而依「兩行」去讀的
         // 腳本會把被注入的那一行當成錯誤訊息的一部分。
-        let wantsJSON = CommandLine.arguments.dropFirst().contains {
-            let f = normalizeFlag($0)
-            return f == "json" || f == "json-ascii"
-        }
+        // Only match actual flags (leading `-`), not bare data arguments like `-contains json`.
+        // 只比對真正的旗標（以 `-` 開頭），不比對像 `-contains json` 這類資料引數。
+        let rawFlags = CommandLine.arguments.dropFirst().prefix(while: { $0 != "--" })
+        let wantsJSONASCII = rawFlags.contains { $0 == "--json-ascii" || $0 == "-json-ascii" }
+        let wantsJSON = wantsJSONASCII || rawFlags.contains { $0 == "--json" || $0 == "-json" }
         if wantsJSON {
-            let code = JSONOut.string(Array(errorCode(e.message).utf8), asciiOnly: false)
-            let en = JSONOut.string(Array(e.message.utf8), asciiOnly: false)
-            let zh = JSONOut.string(Array(e.messageZh.utf8), asciiOnly: false)
+            let code = JSONOut.string(Array(errorCode(e.message).utf8), asciiOnly: wantsJSONASCII)
+            let en = JSONOut.string(Array(e.message.utf8), asciiOnly: wantsJSONASCII)
+            let zh = JSONOut.string(Array(e.messageZh.utf8), asciiOnly: wantsJSONASCII)
             Platform.writeStderr("{\"error\":{\"code\":\(code),\"message\":\(en),\"message_zh\":\(zh)}}\n")
         } else {
             Platform.writeStderr(
@@ -3107,7 +3145,17 @@ func main() -> Int32 {
         Logger.shared.close()
         return 1
     } catch {
-        Platform.writeStderr("csv2: \(lineEscape("\(error)"))\n")
+        let rawFlags = CommandLine.arguments.dropFirst().prefix(while: { $0 != "--" })
+        let wantsJSONASCII = rawFlags.contains { $0 == "--json-ascii" || $0 == "-json-ascii" }
+        let wantsJSON = wantsJSONASCII || rawFlags.contains { $0 == "--json" || $0 == "-json" }
+        let msg = "\(error)"
+        if wantsJSON {
+            let code = JSONOut.string(Array("invalid-input".utf8), asciiOnly: wantsJSONASCII)
+            let en = JSONOut.string(Array(msg.utf8), asciiOnly: wantsJSONASCII)
+            Platform.writeStderr("{\"error\":{\"code\":\(code),\"message\":\(en),\"message_zh\":\(en)}}\n")
+        } else {
+            Platform.writeStderr("csv2: \(lineEscape(msg))\n")
+        }
         Logger.shared.close()
         return 1
     }
