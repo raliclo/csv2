@@ -18877,6 +18877,106 @@ else
     bad "T361o unexpected result: $_t361_rc1:$_t361_rc2:$_t361_winner / 非預期結果"
 fi
 
+# T362 -- headerless input must not enter the header-dependent parallel path.
+# T362 —— 無標頭輸入不可進入依賴標頭的平行路徑。
+for _t362_fmt in csv csv2; do
+    printf 'needle,x\nother,y\n' > "$TMP/t362.$_t362_fmt"
+    CSV2_INDEX_MIN_BYTES=0 "$CSV2" --headers 0 --build-index -i "$TMP/t362.$_t362_fmt" >/dev/null
+    _t362_build=$?
+    CSV2_PARALLEL_MIN_BYTES=999999999 "$CSV2" --headers 0 -contains needle \
+        --json -i "$TMP/t362.$_t362_fmt" > "$TMP/t362.single"
+    _t362_single=$?
+    CSV2_PARALLEL_MIN_BYTES=1 "$CSV2" --headers 0 -contains needle \
+        --json -debug -i "$TMP/t362.$_t362_fmt" > "$TMP/t362.result" 2> "$TMP/t362.err"
+    _t362_rc=$?
+    if (( _t362_build == 0 && _t362_single == 0 && _t362_rc == 0 )); then
+        assert_same "$TMP/t362.single" "$TMP/t362.result" \
+            "T362a/$_t362_fmt headerless search is identical with a low parallel threshold / 降低平行門檻後無標頭搜尋仍一致"
+        assert_contains "$(cat "$TMP/t362.err")" 'single-threaded: --headers 0' \
+            "T362b/$_t362_fmt the fallback reason is visible / 可看見退回單執行緒的理由"
+        assert_contains "$(cat "$TMP/t362.result")" '"record":1' \
+            "T362c/$_t362_fmt the matching data record is retained / 命中的資料紀錄未遺失"
+    else
+        bad "T362/$_t362_fmt build=$_t362_build single=$_t362_single result=$_t362_rc / 結果如上"
+    fi
+done
+
+# T363 -- a failed Markdown write must not consume the backup name.
+# T363 —— Markdown 寫入失敗不得佔住備份名稱。
+mkdir "$TMP/t363dir"
+printf '| a | b |\n|---|---|\n| x | y |\n' > "$TMP/t363dir/target.md"
+cp "$TMP/t363dir/target.md" "$TMP/t363.before"
+chmod 555 "$TMP/t363dir"
+if ln -s "$TMP/t363dir/target.md" "$TMP/t363_link.md" 2>/dev/null \
+   && [[ ! -w "$TMP/t363dir" ]]; then
+    "$CSV2" -update 1:2 changed -md -t -i "$TMP/t363_link.md" --in-place --backup \
+        > "$TMP/t363.out" 2> "$TMP/t363.err"
+    _t363_rc=$?
+    chmod 755 "$TMP/t363dir"
+    if [[ $_t363_rc == 1 && ! -e "$TMP/t363_link.md.bak" ]] \
+       && grep -q 'cannot create temporary file' "$TMP/t363.err"; then
+        ok "T363a failed Markdown publication removes its new backup / Markdown 寫入失敗後移除本次備份"
+    else
+        bad "T363a rc=$_t363_rc or backup remains / 結束碼不符或備份仍存在"
+    fi
+    assert_same "$TMP/t363.before" "$TMP/t363dir/target.md" \
+        "T363b failed Markdown publication leaves its input unchanged / Markdown 寫入失敗時原檔未變"
+    assert_succeeds "T363c fixing the directory permits a backup edit retry / 修好目錄後可重試備份編輯" -- \
+        "$CSV2" -update 1:2 changed -md -t -i "$TMP/t363_link.md" --in-place --backup
+    assert_eq "$(cell "$TMP/t363dir/target.md" 1 2)" changed \
+        "T363d the retry updates the intended cell / 重試更新指定儲存格"
+    assert_same "$TMP/t363.before" "$TMP/t363_link.md.bak" \
+        "T363e a successful retry keeps the original backup bytes / 成功重試保留原始備份位元組"
+    "$CSV2" -update 1:2 again -md -t -i "$TMP/t363_link.md" --in-place --backup \
+        > "$TMP/t363.out" 2> "$TMP/t363.err"
+    assert_eq "$?" 1 "T363f an existing backup is still refused / 既有備份仍被拒絕"
+    assert_same "$TMP/t363.before" "$TMP/t363_link.md.bak" \
+        "T363g refusing an existing backup does not delete it / 拒絕既有備份時不刪除它"
+else
+    chmod 755 "$TMP/t363dir"
+    T363_SKIPPED=1
+    skipt "T363 Markdown backup rollback / Markdown 備份回復 (symlinks unavailable or directory permissions bypassed / 無法建立連結或目錄權限被略過)"
+fi
+
+# T364 -- decorated addresses must refuse arithmetic overflow, including edits.
+# T364 —— 帶裝飾位址必須拒絕算術溢位，包含編輯操作。
+printf 'a,b\nx,y\n' > "$TMP/t364.csv"
+cp "$TMP/t364.csv" "$TMP/t364.before"
+for _t364_verb in get update delete; do
+    case $_t364_verb in
+        get) _t364_args=(-get '9223372036854775807:1 [A2]') ;;
+        update) _t364_args=(-update '9223372036854775807:1 [A2]' changed --in-place) ;;
+        delete) _t364_args=(-delete -cell '9223372036854775807:1 [A2]' --in-place) ;;
+    esac
+    "$CSV2" ${_t364_args[@]} -i "$TMP/t364.csv" > "$TMP/t364.out" 2> "$TMP/t364.err"
+    _t364_rc=$?
+    if [[ $_t364_rc == 1 && ! -s "$TMP/t364.out" ]] \
+       && grep -q 'exceeds the supported spreadsheet row range' "$TMP/t364.err"; then
+        ok "T364a/$_t364_verb overflowing row returns a normal refusal / 列號溢位正常拒絕"
+    else
+        bad "T364a/$_t364_verb rc=$_t364_rc or incorrect diagnostic / 結束碼或診斷不符"
+    fi
+    assert_same "$TMP/t364.before" "$TMP/t364.csv" \
+        "T364b/$_t364_verb overflowing address does not alter input / 溢位位址不改動輸入"
+done
+
+# T365 -- a malformed supplied row is an argument error, not a torn file.
+# T365 —— 格式錯誤的交入列是參數錯誤，不是撕裂檔案。
+for _t365_verb in append insert; do
+    if [[ $_t365_verb == append ]]; then _t365_args=(-append 'x,"y')
+    else _t365_args=(-insert 1 'x,"y'); fi
+    "$CSV2" ${_t365_args[@]} -i "$TMP/t364.csv" --in-place > "$TMP/t365.out" 2> "$TMP/t365.err"
+    _t365_rc=$?
+    if [[ $_t365_rc == 1 ]] && grep -q 'supplied ROW is missing its closing quote' "$TMP/t365.err" \
+       && ! grep -q 'truncate-partial\|record 1' "$TMP/t365.err"; then
+        ok "T365a/$_t365_verb malformed ROW names the argument and gives usable advice / 錯誤 ROW 指出參數並給出可用建議"
+    else
+        bad "T365a/$_t365_verb rc=$_t365_rc or misleading advice / 結束碼或建議不符"
+    fi
+    assert_same "$TMP/t364.before" "$TMP/t364.csv" \
+        "T365b/$_t365_verb malformed ROW leaves input untouched / 錯誤 ROW 不改動輸入"
+done
+
 echo "--- Phase 6: cross-platform / 第 6 階段：跨平台 ---"
 # T47 compares TWO platforms, so it cannot run from inside one of them. It is
 # driven from the parent project by test_submodules/run_csv2_test.zsh, which
@@ -19281,77 +19381,99 @@ else
 fi
 
 # ---------------------------------------------------------------------
-# T325 — code-review regression guards: bare CR after closing quote / at
+# T366 — code-review regression guards: bare CR after closing quote / at
 # field start, -add-column + -insert/-append refusal, -insert/-append with
 # -hash, -append masking out-of-range edits, headerless out-of-range column,
 # -tail + -contains filtering, Markdown U+3000 & trailing \, Markdown
 # -add-column separator width, --filter on edit, bare "json" error format,
 # and redactedColumns preservation across -hash + -delete.
-# T325 —— 程式碼審查回歸防護。
+# T366 —— 程式碼審查回歸防護。
 # ---------------------------------------------------------------------
-printf 'a,b\n"foo"\r,bar\n' > "$TMP/t325_cr1.csv"
-assert_fails "T325a bare CR after closing quote is refused / 結尾引號後孤立 CR 被拒絕" -- \
-    "$CSV2" -r -i "$TMP/t325_cr1.csv"
+printf 'a,b\n"foo"\r,bar\n' > "$TMP/t366_cr1.csv"
+assert_fails "T366a bare CR after closing quote is refused / 結尾引號後孤立 CR 被拒絕" -- \
+    "$CSV2" -r -i "$TMP/t366_cr1.csv"
 
-printf 'a,b\nx,\r"b"\n' > "$TMP/t325_cr2.csv"
-assert_eq "$("$CSV2" -get 1:2 -i "$TMP/t325_cr2.csv")" $'\r"b"' \
-    "T325b bare CR at field start does not enter quoted state mid-field / 欄位開頭孤立 CR 不會中途進入引號狀態"
+printf 'a,b\nx,\r"b"\n' > "$TMP/t366_cr2.csv"
+assert_eq "$("$CSV2" -get 1:2 -i "$TMP/t366_cr2.csv")" $'\r"b"' \
+    "T366b bare CR at field start does not enter quoted state mid-field / 欄位開頭孤立 CR 不會中途進入引號狀態"
 
-printf 'a,b\n1,2\n3,4\n' > "$TMP/t325_base.csv"
-assert_fails "T325c -add-column cannot be combined with -insert / -add-column 不可與 -insert 併用" -- \
-    "$CSV2" -add-column 3 c -insert 1 'x,y' -i "$TMP/t325_base.csv" -o "$TMP/t325_out1.csv"
-assert_fails "T325d -add-column cannot be combined with -append / -add-column 不可與 -append 併用" -- \
-    "$CSV2" -add-column 3 c -append 'x,y' -i "$TMP/t325_base.csv" -o "$TMP/t325_out2.csv"
+printf 'a,b\n1,2\n3,4\n' > "$TMP/t366_base.csv"
+assert_fails "T366c -add-column cannot be combined with -insert / -add-column 不可與 -insert 併用" -- \
+    "$CSV2" -add-column 3 c -insert 1 'x,y' -i "$TMP/t366_base.csv" -o "$TMP/t366_out1.csv"
+assert_fails "T366d -add-column cannot be combined with -append / -add-column 不可與 -append 併用" -- \
+    "$CSV2" -add-column 3 c -append 'x,y' -i "$TMP/t366_base.csv" -o "$TMP/t366_out2.csv"
 
-"$CSV2" -insert 1 'k,secretval' -hash b -i "$TMP/t325_base.csv" -o "$TMP/t325_hashed.csv" 2>/dev/null
-_t325_h=$(cell "$TMP/t325_hashed.csv" 1 2)
-if [[ -n $_t325_h && $_t325_h != secretval ]]; then
-    ok "T325e -insert combined with -hash hashes the inserted row / -insert 搭配 -hash 會雜湊插入的列"
+"$CSV2" -insert 1 'k,secretval' -hash b -i "$TMP/t366_base.csv" -o "$TMP/t366_hashed.csv" 2>/dev/null
+_t366_h=$(cell "$TMP/t366_hashed.csv" 1 2)
+if [[ -n $_t366_h && $_t366_h != secretval ]]; then
+    ok "T366e -insert combined with -hash hashes the inserted row / -insert 搭配 -hash 會雜湊插入的列"
 else
-    bad "T325e inserted row was not hashed (got [$_t325_h]) / 插入列未被雜湊"
+    bad "T366e inserted row was not hashed (got [$_t366_h]) / 插入列未被雜湊"
 fi
 
-assert_fails "T325f -append cannot mask an out-of-range -update / -append 不可遮蔽越界的 -update" -- \
-    "$CSV2" -update 3:1 NEW -append '5,6' -i "$TMP/t325_base.csv" -o "$TMP/t325_out3.csv"
+assert_fails "T366f -append cannot mask an out-of-range -update / -append 不可遮蔽越界的 -update" -- \
+    "$CSV2" -update 3:1 NEW -append '5,6' -i "$TMP/t366_base.csv" -o "$TMP/t366_out3.csv"
 
-printf 'line1\nline2\n' > "$TMP/t325_plain"
-assert_fails "T325g out-of-range column on headerless file fails cleanly (no SIGTRAP) / 無標頭檔案越界欄號乾淨報錯而非 SIGTRAP" -- \
-    "$CSV2" -update 1:99 foo -i "$TMP/t325_plain" -o "$TMP/t325_plain_out"
+printf 'line1\nline2\n' > "$TMP/t366_plain"
+assert_fails "T366g out-of-range column on headerless file fails cleanly (no SIGTRAP) / 無標頭檔案越界欄號乾淨報錯而非 SIGTRAP" -- \
+    "$CSV2" -update 1:99 foo -i "$TMP/t366_plain" -o "$TMP/t366_plain_out"
 
-_t325_tail=$("$CSV2" -tail 2 -contains NOTPRESENT --filter -i "$TMP/t325_base.csv" 2>/dev/null)
-assert_eq "$_t325_tail" "" \
-    "T325h -tail N -contains --filter emits nothing when no tail record matches / -tail N -contains --filter 無命中時不輸出"
+_t366_tail=$("$CSV2" -tail 2 -contains NOTPRESENT --filter -i "$TMP/t366_base.csv" 2>/dev/null)
+assert_eq "$_t366_tail" "" \
+    "T366h -tail N -contains --filter emits nothing when no tail record matches / -tail N -contains --filter 無命中時不輸出"
 
-printf 'a,b\n1,\xe3\x80\x80中文\xe3\x80\x80\n' > "$TMP/t325_u3000.csv"
-"$CSV2" -r -t -md -i "$TMP/t325_u3000.csv" -o "$TMP/t325_u3000.md" 2>/dev/null
-assert_eq "$("$CSV2" -get 1:2 -i "$TMP/t325_u3000.md")" $'\xe3\x80\x80中文\xe3\x80\x80' \
-    "T325i Markdown round-trip preserves leading/trailing U+3000 fullwidth space / Markdown 往返保留前後全形空白 U+3000"
+printf 'a,b\n1,\xe3\x80\x80中文\xe3\x80\x80\n' > "$TMP/t366_u3000.csv"
+"$CSV2" -r -t -md -i "$TMP/t366_u3000.csv" -o "$TMP/t366_u3000.md" 2>/dev/null
+assert_eq "$("$CSV2" -get 1:2 -i "$TMP/t366_u3000.md")" $'\xe3\x80\x80中文\xe3\x80\x80' \
+    "T366i Markdown round-trip preserves leading/trailing U+3000 fullwidth space / Markdown 往返保留前後全形空白 U+3000"
 
-printf '|a|b|\n|---|---|\n|foo\\ |bar|\n' > "$TMP/t325_trail_bs.md"
-assert_fails "T325j Markdown refuses a trailing lone backslash in a cell / Markdown 拒絕儲存格尾端孤立反斜線" -- \
-    "$CSV2" -r -i "$TMP/t325_trail_bs.md"
+printf '|a|b|\n|---|---|\n|foo\\ |bar|\n' > "$TMP/t366_trail_bs.md"
+assert_fails "T366j Markdown refuses a trailing lone backslash in a cell / Markdown 拒絕儲存格尾端孤立反斜線" -- \
+    "$CSV2" -r -i "$TMP/t366_trail_bs.md"
 
-printf '|a|b|\n|---|---|\n|1|2|\n' > "$TMP/t325_md_add.md"
-"$CSV2" -add-column 3 c -md -t -i "$TMP/t325_md_add.md" --in-place 2>/dev/null
-assert_eq "$(sed -n '2p' "$TMP/t325_md_add.md")" "|---|---|---|" \
-    "T325k Markdown -add-column updates separator width under preserve style / Markdown -add-column 在 preserve 樣式下更新分隔列欄數"
+printf '|a|b|\n|---|---|\n|1|2|\n' > "$TMP/t366_md_add.md"
+"$CSV2" -add-column 3 c -md -t -i "$TMP/t366_md_add.md" --in-place 2>/dev/null
+assert_eq "$(sed -n '2p' "$TMP/t366_md_add.md")" "|---|---|---|" \
+    "T366k Markdown -add-column updates separator width under preserve style / Markdown -add-column 在 preserve 樣式下更新分隔列欄數"
 
-assert_fails "T325l --filter is refused on edit verbs without -contains / 編輯動詞無 -contains 時拒絕 --filter" -- \
-    "$CSV2" -update 1:1 X --filter -i "$TMP/t325_base.csv" -o "$TMP/t325_out4.csv"
+assert_fails "T366l --filter is refused on edit verbs without -contains / 編輯動詞無 -contains 時拒絕 --filter" -- \
+    "$CSV2" -update 1:1 X --filter -i "$TMP/t366_base.csv" -o "$TMP/t366_out4.csv"
 
-_t325_jerr=$("$CSV2" -contains json -i "$TMP/t325_missing.csv" 2>&1 || true)
-if [[ $_t325_jerr != "{"* ]]; then
-    ok "T325m bare 'json' search needle does not switch stderr errors to JSON / 裸字串 'json' 搜尋詞不會讓錯誤切換為 JSON"
+_t366_jerr=$("$CSV2" -contains json -i "$TMP/t366_missing.csv" 2>&1 || true)
+if [[ $_t366_jerr != "{"* ]]; then
+    ok "T366m bare 'json' search needle does not switch stderr errors to JSON / 裸字串 'json' 搜尋詞不會讓錯誤切換為 JSON"
 else
-    bad "T325m bare 'json' triggered JSON error output: $_t325_jerr / 誤觸發 JSON 錯誤輸出"
+    bad "T366m bare 'json' triggered JSON error output: $_t366_jerr / 誤觸發 JSON 錯誤輸出"
 fi
 
-printf 'id,secret:hash,email\n1,deadbeef,a@b.c\n2,cafebabe,d@e.f\n' > "$TMP/t325_redact.csv"
-"$CSV2" -hash email -delete 1 -i "$TMP/t325_redact.csv" -o "$TMP/t325_redact_out.csv" -log "$TMP/t325_redact.log" 2>/dev/null
-if ! grep -qF "deadbeef" "$TMP/t325_redact.log"; then
-    ok "T325n -hash preserves existing protected columns in log redaction / -hash 保留既有受保護欄位的日誌遮蔽"
+printf 'id,secret:hash,email\n1,deadbeef,a@b.c\n2,cafebabe,d@e.f\n' > "$TMP/t366_redact.csv"
+"$CSV2" -hash email -delete 1 -i "$TMP/t366_redact.csv" -o "$TMP/t366_redact_out.csv" -log "$TMP/t366_redact.log" 2>/dev/null
+if ! grep -qF "deadbeef" "$TMP/t366_redact.log"; then
+    ok "T366n -hash preserves existing protected columns in log redaction / -hash 保留既有受保護欄位的日誌遮蔽"
 else
-    bad "T325n already-protected column leaked into log / 既有受保護欄位洩漏至日誌"
+    bad "T366n already-protected column leaked into log / 既有受保護欄位洩漏至日誌"
+fi
+
+# TE's other half: 0.2.3 stored an -append row's plaintext under a column
+# the same run hashed, rc=0. T366e covers -insert.
+# TE 的另一半：0.2.3 會把 -append 那一列的明文存進同一趟要雜湊的欄位，rc=0。T366e 涵蓋 -insert。
+"$CSV2" -append '5,appendsecret' -hash b -i "$TMP/t366_base.csv" -o "$TMP/t366_hashed2.csv" 2>/dev/null
+_t366_a=$(cell "$TMP/t366_hashed2.csv" 3 2)
+if [[ -n $_t366_a && $_t366_a != appendsecret ]]; then
+    ok "T366o -append combined with -hash hashes the appended row (TE) / -append 搭配 -hash 會雜湊追加的列（TE）"
+else
+    bad "T366o appended row was not hashed (got [$_t366_a]) / 追加列未被雜湊"
+fi
+
+# TQ: the logged command line put the placeholder on `--` and the real value
+# after it.
+# TQ：記錄的命令列把佔位符放在 `--` 上，真正的值印在它後面。
+"$CSV2" -update 1:2 -- -t366secret -i "$TMP/t366_base.csv" -o "$TMP/t366_dd.csv" -log "$TMP/t366_dd.log" 2>/dev/null
+_t366_cmd=$(grep -F 'csv2 -update' "$TMP/t366_dd.log")
+if [[ $_t366_cmd == *"-- <value>"* && $_t366_cmd != *t366secret* ]]; then
+    ok "T366p a value after -- is logged as <value>, not in the clear (TQ) / -- 之後的值記成 <value>，不是明文（TQ）"
+else
+    bad "T366p logged command line: $_t366_cmd / 記錄的命令列如上"
 fi
 
 # T229's flag is consumed HERE, not in the block above, because T229 RUNS after
@@ -19370,6 +19492,7 @@ fi
 # 直接對 want_skip 做 inline 算術，會是第二種沒有被列出的計數方式，掃描 `${X:-0}` 消費者時
 # 看不見，也會破壞 T241a 的模型——每個被設定的旗標都被消費、每個消費者都有旗標。
 (( ${T229_SKIPPED:-0} )) && (( want_skip += 1 ))
+(( ${T363_SKIPPED:-0} )) && (( want_skip += 1 ))
 if [[ "$skip" == "$want_skip" ]]; then
     ok "T69b there are exactly $want_skip SKIPs, each one accounted for / 恰好有 $want_skip 個 SKIP，每一個都有交代"
 else

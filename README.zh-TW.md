@@ -20,11 +20,11 @@ English documentation: [README.md](README.md)。
 執行檔、並讓它讀一個 CSV**。v0.1.8 與更早的版本發布四份。
 
 ```sh
-curl -LO https://github.com/raliclo/csv2/releases/download/v0.2.3/csv2-0.2.3-macos-arm64.tar.zst
-curl -LO https://github.com/raliclo/csv2/releases/download/v0.2.3/csv2-0.2.3-macos-arm64.tar.zst.sha256
-sha256sum -c csv2-0.2.3-macos-arm64.tar.zst.sha256
-zstd -d csv2-0.2.3-macos-arm64.tar.zst -c | tar -x
-./csv2-0.2.3-macos-arm64/csv2 --version
+curl -LO https://github.com/raliclo/csv2/releases/download/v0.2.4/csv2-0.2.4-macos-arm64.tar.zst
+curl -LO https://github.com/raliclo/csv2/releases/download/v0.2.4/csv2-0.2.4-macos-arm64.tar.zst.sha256
+sha256sum -c csv2-0.2.4-macos-arm64.tar.zst.sha256
+zstd -d csv2-0.2.4-macos-arm64.tar.zst -c | tar -x
+./csv2-0.2.4-macos-arm64/csv2 --version
 ```
 
 其餘的把 `macos-arm64` 換成 `macos-x86_64`、`linux-x86_64-musl`、`linux-aarch64-musl`、`linux-x86_64-glibc`、
@@ -153,8 +153,8 @@ Static Linux SDK；會在 swift_tar 與 multissh 找的那些位置尋找，或�
 ### 發布所有平台
 
 ```zsh
-./publish_matrix.zsh 0.2.3              # 說出它會做什麼
-./publish_matrix.zsh 0.2.3 --publish    # 打 tag、等 CI、下載、./publish.zsh
+./publish_matrix.zsh 0.2.4              # 說出它會做什麼
+./publish_matrix.zsh 0.2.4 --publish    # 打 tag、等 CI、下載、./publish.zsh
 ```
 
 `.github/workflows/release.yml` 建置、測試並打包八個目標，每一個都在它自己平台的 runner 上：x86_64 與
@@ -579,6 +579,9 @@ B 在後。沒有東西被丟掉、也沒有東西被拒絕；一支由片段組
 
 `-delete -col` 可以重複，在一次執行裡移除好幾欄。
 
+`-delete -col` 與 `-add-column` 都不能與 `-insert` 或 `-append` 併用：字面的 ROW 必須符合舊形狀或新形狀
+其中之一，而沒有任何東西說明是哪一個。請分成兩道指令執行。
+
 **任何接受欄號的地方都可以改用欄「名」定址**——`-update 1:license`、`-delete -cell 1:license`、
 `-delete -col license`。名字與號碼都指向「**輸入裡**」的那一欄，因此一個位址在同一次執行裡與
 `-delete -col` 或 `-add-column` 併用時仍然正確。
@@ -643,7 +646,8 @@ csv2 -update 2:1 '  String s = "a, b";' -insert 3 '' -insert 3 '  foo(1, "x");' 
 **怎麼把位元組讀回來。** `-get r:c` 會寫出被儲存的位元組，加上**恰好一個** LF 結尾，因此往返檢查是
 `cmp <(csv2 -get 1:3 -i f.csv) <(cat value.bin; printf '\n')`。定位報告印不出非 UTF-8 的位元組，
 會把那樣的儲存格呈現為 `<non-UTF-8: 58 ff 59>`；而 `--json` 會以 `invalid-input` **拒絕整個檔案**，
-不會拿 U+FFFD 去替換。因此一個存著任意位元組的欄位，用 `-get` 讀得回來，用 `--json` 讀不回來。
+不會拿 U+FFFD 去替換。`-md` 也同樣拒絕，因為 Markdown 是 UTF-8 文字。因此一個存著任意位元組的
+欄位，用 `-get` 讀得回來，用 `--json` 或 `-md` 讀不回來。
 
 `--dry-run` 目前預覽 `-update` 與 `-update-where`，會以 `old -> new` 印出每個變更儲存格，
 且不寫入任何**資料**檔。但若你同時給了 `-log`，它在磁碟上並不是沉默的：那次預覽會被追加到記錄裡，
@@ -824,6 +828,7 @@ csv2: 2026-09-08T01:17:16.212+08:00 DEBUG metrics: read_bytes=65536 file_bytes=7
 那兩個動詞有意義。
 
 `-contains` 可以使用平行搜尋，而且**只有** `-contains`——一般讀取**永遠不會**平行，不論檔案多大。
+`--headers 0` 的無標頭輸入固定使用單執行緒掃描。
 輸出與單執行緒路徑逐位元相同。底下量測裡「掃遍全檔的搜尋」那兩列量的是**搜尋**，不是一般讀取，
 因此不要期待 `-r` 會有那個加速。
 

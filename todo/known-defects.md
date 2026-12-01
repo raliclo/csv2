@@ -15288,7 +15288,7 @@ itself, so the caller still quotes them, and that neither the -mid refusal
 nor the README points to the -r -t -o path. Decision pending: document the
 existing path only, or add a create verb.
 
-## SY. `-append`／`-insert` 的 ROW 少了收尾引號時，訊息說「第 1 筆」並建議 `--truncate-partial`，而那個旗標與 `-append` 併用會被拒絕（2026-11-14 記錄，未修）
+## SY. `-append`／`-insert` 的 ROW 少了收尾引號時，訊息說「第 1 筆」並建議 `--truncate-partial`，而那個旗標與 `-append` 併用會被拒絕（2026-11-27 修正，T365）
 
 來源：實作 `-create`（第 13 階段）時，M4 親手發現。
 
@@ -15310,13 +15310,15 @@ rc=1
 
 **影響**：拒絕是對的，檔案沒有被動到；錯的是訊息把人指向檔案的第 1 筆，並建議一個接著就會被拒絕的旗標。
 
-**狀態**：只記錄。`-create` 自己的 ROW 解析已改用不提 `--truncate-partial` 的訊息（T361h）；`-append`／`-insert` 等使用者決定。
+**修正**：`parseRowLiteral` 現在明確指出交入的 ROW 缺少收尾引號，請修正參數；不再指出檔案的第 1 筆，
+也不建議無法併用的 `--truncate-partial`。T365 檢查兩個動詞的診斷與原檔未變。
 
 When -append's or -insert's ROW is missing its closing quote, the message is
 the file parser's: it says "record 1" (meaning the argument, not the file's
 first record) and suggests --truncate-partial, which -append then refuses.
-The refusal itself is right and the file is untouched. Recorded, not fixed;
--create's own row parsing avoids the wording (T361h).
+The refusal itself is right and the file is untouched. Fixed on 2026-11-27:
+the diagnostic names the supplied ROW and asks for its closing quote, without
+suggesting --truncate-partial. T365 covers both verbs and unchanged input.
 
 ## SZ. `-log` 指向 `--value-file` 時，log 先寫進值檔，那一格被寫成「原值＋一整行 log」，值檔也被改掉，rc=0（2026-11-15 修正，T361l）
 
@@ -15376,4 +15378,264 @@ rc=1
 validation and exited 0 with nothing created. They now print after the whole
 command line is parsed and, with -create, after validate (T361m). Side
 effect: an unknown flag after --version is now refused instead of ignored.
+
+## TB. 無標頭 CSV 的平行搜尋讀取不存在的標頭而崩潰（2026-11-27 修正，T362）
+
+對約 20 MB 的無標頭 CSV 執行 `--headers 0 --build-index` 後，再用預設門檻搜尋會進入平行路徑。
+該路徑以 `headers[0]` 決定欄數，但標頭陣列為空，於是以 133 結束；單執行緒搜尋則正常。
+現在 `--headers 0` 明確退回單執行緒，並在 `-debug` 指出理由。T362 比對 CSV 與 CSV2 的搜尋輸出。
+
+Headerless CSV could enter parallel search through an index and trap on
+headers[0]. It now explicitly falls back to the single-threaded scan; T362
+checks both suffixes, matching output and the reported fallback reason.
+
+## TC. Markdown 寫入失敗留下本次備份，阻止修好權限後重試（2026-11-27 修正，T363）
+
+經 symlink 編輯位於不可寫目錄的 Markdown 時，備份可在連結旁建立，但目標旁的暫存檔無法建立。
+原程式留下 `.bak`，恢復權限後重試便因備份已存在而失敗。現在失敗時清理本次備份與暫存檔，
+成功時保留備份；原有備份仍拒絕覆寫且不會被清理。T363 驗證失敗、重試及備份位元組；權限可被
+略過或無法建立 symlink 的環境明確略過此權限案例。
+
+Failed Markdown publication left a new backup behind and blocked retry.
+The driver now rolls back its own backup and temp file on failure. T363
+checks permission failure, retry and preservation of existing backups.
+
+## TD. A1 位址驗證在紀錄號加上標頭列數時溢位（2026-11-27 修正，T364）
+
+`-get '9223372036854775807:1 [A2]'` 原本會在加上標頭列數時溢位，以 133 結束。現在使用
+`addingReportingOverflow`，以一般錯誤說明超出試算表列號範圍。T364 涵蓋讀取、更新與清空儲存格，
+確認以 1 拒絕且輸入不變。
+
+A decorated Int.max record address trapped when adding the header count.
+Overflow is now checked and reported as an ordinary refusal; T364 checks
+read and edit verbs and confirms that the input stays unchanged.
+
+### 2026-11-27 驗證範圍 / Verification scope
+
+SY 與 TB–TD 的新增回歸案例已在 macOS 與 aarch64 Linux guest 執行。guest 的 root 會略過
+T363 權限案例，因此另以現有的 dev（uid 100）執行，確認失敗清理、修復後重試及既有備份保留。
+macOS 完整套件完成；guest 原完整套件最後紀錄停在 T212，未取得總結，所以本次 guest 的結果是
+獨立回歸案例與既有跨平台輸出比對，不能視為 guest 完整套件通過。
+
+The new SY and TB–TD regressions ran on macOS and aarch64 Linux. T363 was
+also run as the guest's existing dev user, since root bypasses directory
+permissions. The macOS full suite completed. The guest full-suite log stopped
+at T212 without a summary; guest evidence covers the targeted regressions
+and existing cross-platform output comparisons, not a completed full suite.
+
+---
+
+## 2026-12-01：agy 的程式碼審查（374ad3a）——事後補記 / backfilled
+
+來源：另一個 agent（agy）在 2026-12-01 審查並直接修正、提交為 374ad3a（以使用者帳號署名），
+**沒有先記在這裡**，測試編號用了已屬於 RG 的 T325。M4 在同日逐條以已發布的 **csv2 0.2.3**
+（`v0.2.3 / f85591b8`）重現，記錄如下；測試改編為 T366a–p。底下每一條的「0.2.3」輸出都是
+2026-12-01 親手執行的結果。
+
+Source: another agent (agy) reviewed and fixed these directly in 374ad3a on
+2026-12-01, without recording them here first, and numbered its tests T325,
+which RG already used. M4 reproduced each one against released csv2 0.2.3 the
+same day; the tests are renumbered T366a–p.
+
+共用素材 / shared fixture：`printf 'a,b\n1,2\n3,4\n' > base.csv`
+
+## TE. `-insert`／`-append` 的列不經過同一趟的 `-hash`／`-encrypt`，明文存進受保護的欄位，rc=0（2026-12-01 修正，T366e、T366o）
+
+```
+$ csv2 -insert 1 'k,secretval' -hash b -i base.csv -o o2.csv     # 0.2.3
+rc=0
+$ cat o2.csv
+a,b:hash
+k,secretval
+1,d4735e3a…
+$ csv2 -append '3,plain' -hash secret -i f.csv -o z.csv           # 0.2.3, f.csv = id,secret
+rc=0  → 第 3 筆 / record 3: 3,plain
+```
+
+**影響**：標頭宣告該欄已雜湊，但新列是明文——這是本工具最不該發生的那一類：成功結束、輸出看起來合法、
+秘密留在檔案裡。現在插入與追加的列也套用同一個轉換（`applyTransform`）。
+
+Rows added by -insert/-append skipped the run's own -hash/-encrypt, so a
+column declared `:hash` held plaintext, at rc=0. They are now transformed too.
+
+## TF. `-add-column` 與 `-insert`／`-append` 併用時，字面列以舊欄數寫進新形狀的檔案，rc=0（2026-12-01 修正，T366c、T366d）
+
+```
+$ csv2 -add-column 3 c -append 'x,y' -i base.csv -o o1.csv       # 0.2.3
+rc=0
+$ cat o1.csv
+a,b,c
+1,2,
+3,4,
+x,y
+```
+
+輸出不再是合法的 `.csv`（欄數不等）。字面列該符合舊形狀還是新形狀無法判斷，現在比照 `-delete-column`
+直接拒絕，請分成兩道指令。
+
+-add-column with -insert/-append wrote the literal row with the old field
+count. Now refused, like -delete-column.
+
+## TG. `-append` 讓越界的 `-update` 靜默消失，rc=0（2026-12-01 修正，T366f）
+
+```
+$ csv2 -update 3:1 NEW -append '5,6' -i base.csv -o o3.csv       # 0.2.3, 2 records
+rc=0
+$ cat o3.csv
+a,b
+1,2
+3,4
+5,6
+```
+
+越界檢查在追加之後才做，於是 `total` 已經包含追加列，`-update 3` 被放行，卻沒有任何一筆被更新。
+現在先檢查、後追加。
+
+The range check ran after the appends had raised the record count, so an
+out-of-range -update passed and changed nothing. The check now runs first.
+
+## TH. 無標頭檔案上 `-update` 指定不存在的欄號，以 133 崩潰（2026-12-01 修正，T366g）
+
+```
+$ printf 'line1\nline2\n' > plain
+$ csv2 -update 1:99 foo -i plain -o plain_out                     # 0.2.3
+rc=133
+```
+
+現在以一般錯誤說明該筆只有幾欄。/ Now an ordinary refusal naming the field count.
+
+## TI. `-tail N -contains X --filter` 輸出不符合的紀錄（2026-12-01 修正，T366h）
+
+```
+$ csv2 -tail 2 -contains NOTPRESENT --filter -i base.csv          # 0.2.3
+1,2
+3,4
+rc=0
+```
+
+`-tail` 的環狀緩衝在結尾直接輸出，沒有經過搜尋判斷。現在與一般路徑共用 `processRecord`。
+
+The -tail ring was emitted without the search test. It now goes through the
+same per-record path.
+
+## TJ. 讀 Markdown 時裁掉全形空白等 Unicode 空白，並猜測儲存格結尾孤立反斜線的意思（2026-12-01 修正，T366i、T366j）
+
+```
+$ printf 'a,b\n1,\xe3\x80\x80中文\xe3\x80\x80\n' > u.csv
+$ csv2 -r -t -md -i u.csv -o u.md && csv2 -get 1:2 -i u.md        # 0.2.3
+中文                      ← 前後的 U+3000 不見了 / both U+3000 gone
+$ printf '|a|b|\n|---|---|\n|foo\\ |bar|\n' > bs.md && csv2 -r -i bs.md
+foo\,bar
+rc=0
+```
+
+儲存格只裁 ASCII 空白與 TAB；`-md` 從不寫出孤立的結尾反斜線，遇到就拒絕，不猜。
+
+Cells were trimmed of Unicode whitespace, losing U+3000 data; a lone trailing
+backslash was kept as a guess. Only ASCII space/tab are trimmed now, and the
+backslash is refused.
+
+## TK. Markdown 就地 `-add-column`（preserve 樣式）保留舊的分隔列，表格少一欄，rc=0（2026-12-01 修正，T366k）
+
+```
+$ printf '|a|b|\n|---|---|\n|1|2|\n' > add.md
+$ csv2 -add-column 3 c -md -t -i add.md --in-place                # 0.2.3
+rc=0
+$ cat add.md
+|a|b|c|
+|---|---|
+|1|2||
+```
+
+標頭換了形狀時，原本的分隔列不再適用，改用新的。/ The old separator is kept only when the header is unchanged.
+
+## TL. `--filter` 與編輯動詞併用、沒有 `-contains` 時被靜默忽略（2026-12-01 修正，T366l）
+
+```
+$ csv2 -update 1:1 X --filter -i base.csv -o o4.csv               # 0.2.3
+rc=0
+```
+
+`--filter needs -contains` 原本對有編輯動詞的命令放行。現在一律拒絕。
+
+## TM. 資料引數恰好是 `json` 時，錯誤訊息改成 JSON 格式（2026-12-01 修正，T366m）
+
+```
+$ csv2 -contains json -i missing.csv                              # 0.2.3
+{"error":{"code":"not-found","message":"cannot open input file: missing.csv",…}}
+rc=1
+```
+
+判斷 `--json` 時把每個引數都當旗標正規化，搜尋詞 `json` 也算。現在只比對 `--` 之前、拼寫完全是
+`--json`／`-json`／`--json-ascii`／`-json-ascii` 的引數，而 `--json-ascii` 的錯誤也改用 ASCII。
+
+## TN. `-hash` 取代了 log 的遮蔽集合，使既有受保護欄位的值明文寫進 log（2026-12-01 修正，T366n）
+
+```
+$ printf 'id,secret:hash,email\n1,deadbeef,a@b.c\n2,cafebabe,d@e.f\n' > red.csv
+$ csv2 -hash email -delete 1 -i red.csv -o red_out.csv -log red.log   # 0.2.3
+rc=0
+$ grep -c deadbeef red.log
+1
+```
+
+`redactedColumns = Set(...)` 改為 `formUnion`，`-encrypt`、`-decrypt` 同理。
+
+## TO. 結尾引號後緊接孤立 CR，CR 被當成已關閉欄位的資料，rc=0（2026-12-01 修正，T366a；T366b 為欄位開頭 CR 的防護）
+
+```
+$ printf 'a,b\n"foo"\r,bar\n' > cr1.csv
+$ csv2 -get 1:1 -i cr1.csv | od -c                                # 0.2.3
+f o o \r \n
+```
+
+結尾引號後只能接分隔符或換行；現在指出 0x0d 並拒絕。
+
+## TP. `-md` 遇到非 UTF-8 位元組改為拒絕，不再換成 U+FFFD（2026-12-01 行為改變，T164d）
+
+0.2.3 的 `-md` 會把非 UTF-8 位元組換成 U+FFFD，README 也照實寫了（舊 T164d）。agy 改成與 `--json`
+一樣拒絕：替換會靜默遺失位元組。這是**刻意的行為改變**，不是缺陷修正；README 已同步。
+
+-md now refuses non-UTF-8 bytes instead of substituting U+FFFD, like --json.
+A deliberate behavior change; the README says so.
+
+## TQ. log 記錄的命令列把 `--` 之後的值明文寫出（2026-12-01 修正，T366p）
+
+```
+$ csv2 -update 1:2 -- -SECRETV -i base.csv -o l1.csv -log l1.log  # 0.2.3
+$ grep 'csv2 -update' l1.log
+… INFO  csv2 -update 1:2 <value> -SECRETV -i base.csv …
+```
+
+佔位符落在 `--` 上，真正的值印在後面。現在 `--` 照記、其後的值記成 `<value>`；`-update-where`、
+`-insert`、`-append`、`-add-column` 的值同理。（`update 1:b: "2" -> "-SECRETV"` 那一行是未受保護欄位的
+既有設計，不在此列。）
+
+## TR. 374ad3a 中沒有個別重現、也沒有專屬測試的其他修正
+
+以下是 agy 在同一個 commit 裡改的，M4 讀過 diff、完整套件通過，但**沒有**在 0.2.3 上逐條重現，
+也沒有專屬測試。列在這裡，讓日後的讀者知道它們存在、而且未經獨立驗證：
+
+- index：拒絕尾端有多餘位元組、偏移量越界或非遞增、標頭結束位置超過檔案大小的 sidecar；寫 index 改用
+  隨機後綴與排他開檔，並沿用資料檔的權限。
+- Windows：`_wstat64`／`_waccess` 處理非 ASCII 路徑；append 描述子加 `_O_BINARY`；`ensureBinaryMode`
+  只設定傳入的描述子；追加開檔改為 `OPEN_EXISTING`。
+- 訊號：父行程忽略的訊號（如 nohup 的 SIGHUP）維持忽略；`forgetTemp` 在交換指標時遮蔽訊號。
+- `copyMode` 不再複製 setuid／setgid／sticky 位元。
+- ChaCha20 區塊計數器超過 2^32 時以 precondition 終止，不再回繞重用金鑰流。
+- 平行搜尋：`--truncate-partial` 退回單執行緒；規劃期間檔案變短時報錯。
+- Markdown：剝除開頭 BOM；分隔列欄數必須等於標頭欄數；`-md` 的標頭也拒絕非 UTF-8。
+- 位址宣稱：同一命令中多個帶裝飾的位址全部驗證，不只最後一個。
+- `-delete` 的 log 在有位址標頭時用它命名欄位。
+- 顯示寬度：DEL 與 C1 控制字元寬度為 0。
+- log 檔寫不進去時的 stderr 警告不再帶時間戳與 `WARN`，與其他警告同形。
+
+Other changes in 374ad3a that M4 read and the full suite covers, but that were
+neither reproduced on 0.2.3 nor given a dedicated test: index sidecar
+validation and temp-file hardening, Windows wide-char stat/access and binary
+mode, preserving ignored signals, signal-safe forgetTemp, no setuid bits in
+copyMode, a ChaCha20 counter precondition, parallel-search declines, Markdown
+BOM and separator-width checks, validating every decorated address, column
+names in -delete's log, zero width for DEL/C1, and the log-file warning's
+format.
 

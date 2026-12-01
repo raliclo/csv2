@@ -1199,8 +1199,17 @@ func parseRowLiteral(_ text: String, format: Format, expected: Int, what: String
         return true
     }
     parser.isRowLiteral = true
-    try parser.feed([UInt8](text.utf8))
-    try parser.finish()
+    do {
+        try parser.feed([UInt8](text.utf8))
+        try parser.finish()
+    } catch let e as CSV2Error {
+        if e.message.contains("closing quote is missing") {
+            throw fault(
+                "\(what): the supplied ROW is missing its closing quote; close the quoted field in the argument",
+                "\(what)：交入的 ROW 缺少收尾引號；請補上參數中引號欄位的收尾引號")
+        }
+        throw e
+    }
     guard var r = out else {
         // In `.lines` a line with nothing on it IS a record: one empty field.
         // The parser emits nothing for empty input, but that is a parser

@@ -25,11 +25,11 @@ extracting the archive, running the extracted binary and having it read a CSV.
 v0.1.8 and earlier published four.
 
 ```sh
-curl -LO https://github.com/raliclo/csv2/releases/download/v0.2.3/csv2-0.2.3-macos-arm64.tar.zst
-curl -LO https://github.com/raliclo/csv2/releases/download/v0.2.3/csv2-0.2.3-macos-arm64.tar.zst.sha256
-sha256sum -c csv2-0.2.3-macos-arm64.tar.zst.sha256
-zstd -d csv2-0.2.3-macos-arm64.tar.zst -c | tar -x
-./csv2-0.2.3-macos-arm64/csv2 --version
+curl -LO https://github.com/raliclo/csv2/releases/download/v0.2.4/csv2-0.2.4-macos-arm64.tar.zst
+curl -LO https://github.com/raliclo/csv2/releases/download/v0.2.4/csv2-0.2.4-macos-arm64.tar.zst.sha256
+sha256sum -c csv2-0.2.4-macos-arm64.tar.zst.sha256
+zstd -d csv2-0.2.4-macos-arm64.tar.zst -c | tar -x
+./csv2-0.2.4-macos-arm64/csv2 --version
 ```
 
 Substitute `macos-x86_64`, `linux-x86_64-musl`, `linux-aarch64-musl`,
@@ -197,8 +197,8 @@ over it.
 ### Publishing every platform
 
 ```zsh
-./publish_matrix.zsh 0.2.3              # says what it would do
-./publish_matrix.zsh 0.2.3 --publish    # tag, wait for CI, download, ./publish.zsh
+./publish_matrix.zsh 0.2.4              # says what it would do
+./publish_matrix.zsh 0.2.4 --publish    # tag, wait for CI, download, ./publish.zsh
 ```
 
 `.github/workflows/release.yml` builds, tests and packages eight targets, each
@@ -729,6 +729,10 @@ answer rather than a surprise.
 
 `-delete -col` may be repeated to remove several columns in one run.
 
+Neither `-delete -col` nor `-add-column` can be combined with `-insert` or
+`-append`: the literal ROW would have to match either the old shape or the new
+one, and nothing says which was meant. Run them as two commands.
+
 **A column may be addressed by NAME anywhere a number is accepted** — `-update
 1:license`, `-delete -cell 1:license`, `-delete -col license`. Names and numbers
 both refer to the column as it is in the INPUT, so an address stays correct
@@ -816,8 +820,10 @@ this page is about `-si`, the INPUT, not about where a value comes from.
 LF terminator, so a round-trip check is `cmp <(csv2 -get 1:3 -i f.csv) <(cat
 value.bin; printf '\n')`. The locating report cannot print bytes that are not
 UTF-8 and renders such a cell as `<non-UTF-8: 58 ff 59>`, and `--json` refuses
-the file entirely with `invalid-input` rather than substituting U+FFFD. So a
-column holding arbitrary bytes is readable with `-get` and not with `--json`.
+the file entirely with `invalid-input` rather than substituting U+FFFD. `-md`
+refuses such a file the same way, since Markdown is UTF-8 text. So a
+column holding arbitrary bytes is readable with `-get` and not with `--json`
+or `-md`.
 
 `--dry-run` currently previews `-update` and `-update-where`, printing each
 changed cell as `old -> new`, and writes no DATA file. It is not silent on disk
@@ -1060,6 +1066,7 @@ the first one that does not:
 | the verb is `-contains` | and not `--filter`, `-A`/`-B`/`-C`, or a `--search-*` scope — each of those forces one thread |
 | a named file, not stdin | the file has to be seekable |
 | `.csv` or `.csv2` | a suffix-less file and a `.md` are excluded |
+| header rows are present | `--headers 0` uses the single-threaded scan |
 | a `.csv` needs an `.index` | one record per line has to be PROVEN, and only a built index proves it — so `--no-index` also turns parallelism off on a `.csv` |
 | at least `CSV2_PARALLEL_MIN_BYTES` | inclusive at the boundary |
 | more than one core | |

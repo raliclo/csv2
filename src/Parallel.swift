@@ -123,6 +123,9 @@ func workerCount() -> Int {
 func parallelDeclineReason(_ o: Options, format: Format) -> String? {
     if o.contains == nil { return "not a search; parallelism applies to -contains only" }
     if o.searchScope != nil { return "a scoped search" }
+    // This path derives the field count from a header; headerless CSV uses the scan.
+    // 這條路徑由標頭決定欄數；無標頭 CSV 使用單執行緒掃描。
+    if o.headersOverride == 0 { return "--headers 0 (no header for parallel field-count validation)" }
     // Context BEFORE filter: `-A`/`-B`/`-C` imply `--filter` internally, and a
     // decline reason is read as "this is what you did"; naming a flag the
     // caller never passed sends them to look for it. OJ.

@@ -211,6 +211,8 @@ func runMarkdownEdit(_ o: Options) throws {
     var backupToUndo: String? = nil
     var mdAborted = true
     defer {
+        // Remove only the backup made by this failed attempt, never an older one. TC.
+        // 只移除這次失敗執行建立的備份，絕不移除原有備份。TC。
         if mdAborted, let bk = backupToUndo { try? FileManager.default.removeItem(atPath: bk) }
     }
     if o.backup {
@@ -848,7 +850,12 @@ private func validateOneClaim(_ o: Options,
         // 就知道。那也是為什麼這一半在 stdin 上仍然成立。
         let plan = try openInput(o)
         defer { plan.source.close() }
-        let want = lc.record + plan.headerRows
+        let (want, overflow) = lc.record.addingReportingOverflow(plan.headerRows)
+        guard !overflow else {
+            throw fault(
+                "\(lc.flag): record \(lc.record) plus \(plan.headerRows) header row(s) exceeds the supported spreadsheet row range",
+                "\(lc.flag)：第 \(lc.record) 筆加上 \(plan.headerRows) 列標頭，超出支援的試算表列號範圍")
+        }
         if claim.row != want {
             throw fault(
                 "\(lc.flag): \(claim.text) says record \(lc.record) is spreadsheet row \(claim.row), but in this file it is row \(want); the file is not the one that address was printed from",

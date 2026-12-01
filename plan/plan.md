@@ -4084,6 +4084,36 @@ Tests: T361a–T361k, T361m–o (T361l is SZ, a separate defect). / 測試：T36
 - [x] a title carrying a protection marker is refused (T361n)
 - [x] two concurrent creators: exactly one wins and its file survives (T361o)
 
+## Phase 14: review fixes for v0.2.4 / 第 14 階段：v0.2.4 的審查修正
+
+Two batches, both recorded in `todo/known-defects.md`: SY and TB–TD (2026-11-27), and
+TE–TR from agy's review (374ad3a, 2026-12-01, backfilled the same day). Each item is
+a refusal or a crash turned into an error; none adds a verb.
+兩批修正都記在 `todo/known-defects.md`：SY 與 TB–TD（2026-11-27），以及 agy 審查的
+TE–TR（374ad3a，2026-12-01，同日補記）。每一項都是補上拒絕、或把崩潰變成錯誤；沒有新增動詞。
+
+Rejected: keeping `-md`'s U+FFFD substitution (TP). A rendering is still output,
+and every other output path refuses bytes it cannot carry.
+否決：保留 `-md` 的 U+FFFD 替換（TP）。算繪出來的仍是輸出，而其他每一條輸出路徑都拒絕它承載不了的位元組。
+
+- [x] headerless CSV declines parallel search instead of trapping (T362, TB)
+- [x] a failed Markdown write removes only its own backup, and the retry works (T363, TC)
+- [x] an overflowing decorated record number is an ordinary refusal (T364, TD)
+- [x] an `-append`/`-insert` ROW missing its closing quote is named as such (T365, SY)
+- [x] a CR after a closing quote is refused; a CR at field start stays data (T366a–b, TO)
+- [x] `-add-column` with `-insert`/`-append` is refused (T366c–d, TF)
+- [x] inserted and appended rows are hashed with the run (T366e, T366o, TE)
+- [x] `-append` cannot mask an out-of-range edit (T366f, TG)
+- [x] a headerless out-of-range column is an error, not a trap (T366g, TH)
+- [x] `-tail -contains --filter` emits only matches (T366h, TI)
+- [x] Markdown keeps U+3000 and refuses a lone trailing backslash (T366i–j, TJ)
+- [x] Markdown `-add-column` in place widens the separator (T366k, TK)
+- [x] `--filter` on an edit without `-contains` is refused (T366l, TL)
+- [x] a bare `json` argument does not switch errors to JSON (T366m, TM)
+- [x] `-hash` keeps an existing protected column redacted in the log (T366n, TN)
+- [x] a value after `--` is logged as `<value>` (T366p, TQ)
+- [x] `-md` refuses non-UTF-8 bytes (T164d, TP)
+
 ## 待決問題
 
 1. ~~submodule 掛在哪裡~~ —— 已定：`sos/csv2`。

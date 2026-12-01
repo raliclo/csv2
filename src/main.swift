@@ -11,7 +11,7 @@
 
 import Foundation
 
-let CSV2_VERSION = "0.2.3"
+let CSV2_VERSION = "0.2.4"
 
 // ---------------------------------------------------------------------
 // MARK: - Options / 選項
