@@ -15639,3 +15639,39 @@ BOM and separator-width checks, validating every decorated address, column
 names in -delete's log, zero width for DEL/C1, and the log-file warning's
 format.
 
+## TS. `publish.zsh` 的 `TRAPEXIT` 在每個 `$(...)` 結束時都會執行，上傳第一個 asset 後就刪掉讀回目錄，v0.2.4 發布中止（2026-12-02 發現並修正；dbfc5db 帶入，未出貨）
+
+來源：使用者執行 `./publish_matrix.zsh 0.2.4 --publish`，M4 同日以最小腳本重現。
+
+```
+$ ./publish_matrix.zsh 0.2.4 --publish
+    draft release 465479678
+./publish.zsh:414: no such file or directory: /var/folders/…/T/tmp.QeCrkZybY8/csv2-0.2.4-linux-aarch64-glibc.tar.zst
+publish.zsh: a command failed and errexit stopped the run …
+```
+
+重現（zsh 5.9，macOS）：
+
+```
+typeset -a TMP_PATHS
+TRAPEXIT() { local p; for p in $TMP_PATHS; do rm -rf -- "$p"; done }
+d=$(mktemp -d); TMP_PATHS+=("$d")
+x=$(echo hi)
+[[ -d $d ]] || print "after \$(...): dir DELETED"     ← 印出 / printed
+```
+
+dbfc5db 把暫存清理改成頂層的 `TRAPEXIT`。zsh 的 `$(...)` 與 `( )` 是子 shell，結束時同樣執行
+`TRAPEXIT`，於是 `asset_id=$(gh api … --input "$f")` 一結束，`rtmp` 就被刪了，下一行把讀回的
+asset 寫進不存在的目錄。草稿 release 已建立、只有 1 個 asset，Formula 與 scoop 都沒被改寫。
+
+**修正**：`TRAPEXIT` 開頭加上 `(( ZSH_SUBSHELL )) && return 0`，只在主 shell 結束時清理。
+以同一份最小腳本驗證：`$(...)` 與 `( )` 之後目錄仍在，主 shell 結束後目錄被刪除。沒有自動化測試：
+`publish.zsh` 只在發布時執行，而它的每一條路徑都會碰 GitHub。
+
+dbfc5db moved publish.zsh's temp cleanup into a top-level TRAPEXIT. zsh runs
+TRAPEXIT when a `$(...)` or `( )` subshell exits too, so the first asset
+upload's command substitution deleted the read-back directory and the v0.2.4
+publish stopped after creating a draft with one asset. TRAPEXIT now returns
+at once when ZSH_SUBSHELL is non-zero; verified with the same minimal script.
+No automated test: publish.zsh only runs against GitHub.
+

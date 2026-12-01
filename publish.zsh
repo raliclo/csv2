@@ -72,6 +72,11 @@ TAG=v$VERSION
 DIST=$HERE/dist
 typeset -a TMP_PATHS
 TRAPEXIT() {
+    # zsh runs TRAPEXIT when every $(...) and ( ) subshell exits too; without
+    # this the first `asset_id=$(gh api ...)` deleted the read-back dir. TS.
+    # zsh 在每個 $(...) 與 ( ) 子 shell 結束時也會執行 TRAPEXIT；少了這一行，
+    # 第一個 `asset_id=$(gh api ...)` 就刪掉了讀回目錄。TS。
+    (( ZSH_SUBSHELL )) && return 0
     local p
     for p in $TMP_PATHS; do [[ -n $p ]] && rm -rf -- "$p"; done
 }
