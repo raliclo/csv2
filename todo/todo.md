@@ -972,7 +972,11 @@ Linux VM and the default build stay glibc, and the Linux release archives are
 - **節點升級**（2026-12-02）：第一次 `brew upgrade` 回報「0.2.3 already installed」——Formula 還沒推送，brew 讀的是
   GitHub 上的檔案；推送 `4c83d3c` 後 M4 由 `helper/install_release.zsh csv2 0.2.4 --skip win --skip wsl --skip guest`
   升級並讀回 `csv2 0.2.4 (v0.2.4 / 75b116a1)`（rc=3，因為刻意略過三個節點）。M6 經 multissh（`m6-tb2`）`brew upgrade`，
-  讀到同一個 build id，`-count -si --headers 1` 印出 1。Windows/WSL 已請 csv2-win、guest/prebuilt 已請 LinuxCS-M4，**尚未回報**。
+  讀到同一個 build id，`-count -si --headers 1` 印出 1。guest 與 prebuilt 由 LinuxCS-M4 升級（LinuxCS `bed372e`，
+  使用者核可）：guest 的 `/workspace/csv2/release/csv2` 原地替換，M4 讀回 `v0.2.4 / 75b116a1`、sha256 `e0b98ff4…`
+  （57458344 bytes，與 LinuxCS-M4 回報一致）、`-count -si --headers 1` 印出 1；prebuilt 封存 `831be114…` 與 release 相符
+  （LinuxCS-M4 的回報，M4 未另行讀 prebuilt）。M4 測試留在 guest 的 `/workspace/csv2-024` 與 `/tmp/g024.*` 已刪。
+  Windows/WSL 已請 csv2-win，**尚未回報**。
 - **Windows 的整套測試沒有在 CI 跑**，與先前各版相同；windows-arm64 只建置與打包。
 
 ## ~~v0.2.3~~ 已出貨
