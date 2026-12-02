@@ -976,7 +976,11 @@ Linux VM and the default build stay glibc, and the Linux release archives are
   使用者核可）：guest 的 `/workspace/csv2/release/csv2` 原地替換，M4 讀回 `v0.2.4 / 75b116a1`、sha256 `e0b98ff4…`
   （57458344 bytes，與 LinuxCS-M4 回報一致）、`-count -si --headers 1` 印出 1；prebuilt 封存 `831be114…` 與 release 相符
   （LinuxCS-M4 的回報，M4 未另行讀 prebuilt）。M4 測試留在 guest 的 `/workspace/csv2-024` 與 `/tmp/g024.*` 已刪。
-  Windows/WSL 已請 csv2-win，**尚未回報**。
+  Windows 由 csv2-win 以 `scoop update; scoop update csv2` 升級：PATH 解析到 `~/scoop/shims/csv2`，bash 與 cmd 都讀到
+  `v0.2.4 / 75b116a1`，快取封存 sha256 `bb613823…` 與 release 相符，`-count -si --headers 1` 印出 1。WSL（Ubuntu）：
+  linux-x86_64-glibc 以一般使用者解開、`sha256sum -c` 通過，使用者核可後以 `wsl -u root install -m 0755` 裝到
+  `/usr/local/bin/csv2`（原為 0.2.3），`command -v csv2` 是它、讀到 `v0.2.4 / 75b116a1`、同一個 smoke 印出 1，暫存目錄已刪。
+  兩者都是 csv2-win 的讀回；M4 連不到那台機器（它在訪客 Wi-Fi 上）。**所有節點都已是 0.2.4。**
 - **Windows 的整套測試沒有在 CI 跑**，與先前各版相同；windows-arm64 只建置與打包。
 
 ## ~~v0.2.3~~ 已出貨
