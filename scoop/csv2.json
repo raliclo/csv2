@@ -1,5 +1,5 @@
 {
-    "version": "0.2.3",
+    "version": "0.2.4",
     "description": "Fail-loudly CSV parser and editor: names the record and field, never repairs",
     "homepage": "https://github.com/raliclo/csv2",
     "license": "MIT",
@@ -38,14 +38,14 @@
     ],
     "architecture": {
         "64bit": {
-            "url": "https://github.com/raliclo/csv2/releases/download/v0.2.3/csv2-0.2.3-windows-x86_64.tar.zst",
-            "hash": "beb1afc1a4cce0b67af2bb7b01f40c47340127a1c8b9617fd4d87639695c0035",
-            "extract_dir": "csv2-0.2.3-windows-x86_64"
+            "url": "https://github.com/raliclo/csv2/releases/download/v0.2.4/csv2-0.2.4-windows-x86_64.tar.zst",
+            "hash": "bb6138230a4694d18b5595d1d3afb292175d4bef8106ea939be4ae20ccdd8729",
+            "extract_dir": "csv2-0.2.4-windows-x86_64"
         },
         "arm64": {
-            "url": "https://github.com/raliclo/csv2/releases/download/v0.2.3/csv2-0.2.3-windows-arm64.tar.zst",
-            "hash": "1bea989efbafae766ea2c758546c2b333cbfb624b84a9e0341bd93fc885b98f0",
-            "extract_dir": "csv2-0.2.3-windows-arm64"
+            "url": "https://github.com/raliclo/csv2/releases/download/v0.2.4/csv2-0.2.4-windows-arm64.tar.zst",
+            "hash": "c3b5bb2bd6b89b825f62b0239333d2f4a59f572ac47dd56c8227e7f79b601c47",
+            "extract_dir": "csv2-0.2.4-windows-arm64"
         }
     },
     "bin": "csv2.exe",
