@@ -936,6 +936,45 @@ Linux VM and the default build stay glibc, and the Linux release archives are
 2. README 的「安裝發行版」仍寫四份封存，那是 v0.1.8 的事實；0.1.9 發布後再改。
 3. plan.md 的「Linux 發行建置（`-musl`）全靜態」方塊：等 linux-x86_64-musl 的整套測試在 CI 上通過才勾。
 
+## ~~v0.2.4~~ 已出貨
+
+### 2026-12-02：v0.2.4 出了，11/27 的修正（SY、TB–TD）與 agy 審查的修正（TE–TQ）
+
+`https://github.com/raliclo/csv2/releases/tag/v0.2.4`，tag 指向 `75b116a`，由 release.yml 執行 46653831023
+（tag push 觸發）建置。內容見 `release-notes/0.2.4.md`；缺陷與重現在 `known-defects.md` 的 SY、TB–TS。
+
+| 平台 | build id | 套件 | 封存 sha256 |
+|---|---|---|---|
+| linux-x86_64-glibc | `v0.2.4 / 75b116a1` | 1628/0/5 | `420616a9…` |
+| linux-aarch64-glibc | `v0.2.4 / 75b116a1` | 1628/0/5 | `831be114…` |
+| linux-x86_64-musl | `v0.2.4 / 75b116a1` | 1629/0/5 | `f3f690b4…` |
+| linux-aarch64-musl | `v0.2.4 / 75b116a1` | 1629/0/5 | `84a8eb67…` |
+| macos-x86_64 | `v0.2.4 / 75b116a1` | 1639/0/1 | `760c8e55…` |
+| macos-arm64 | `v0.2.4 / 75b116a1` | 1639/0/1 | `0920026d…` |
+| windows-x86_64 | `v0.2.4 / 75b116a1` | 未跑（release.zsh 解開、執行、讀 CSV） | `bb613823…` |
+| windows-arm64 | `v0.2.4 / 75b116a1` | 未跑（同上） | `c3b5bb2b…` |
+
+發布本身走了三次，每一次都由使用者在 M4 的 Claude Code session 裡以 `!` 執行：
+
+1. `publish_matrix.zsh 0.2.4 --publish`：CI 的 macos-x86_64 在 Test 步驟約 50 分鐘時「The hosted runner lost
+   communication with the server」，沒有任何測試回報失敗；該 job 的 log 已取不到（BlobNotFound），所以斷線原因無法查證。
+   M4 以 `gh run rerun --failed` 重跑，第二次 8 個平台全部成功。
+2. 同一指令再執行：tag 與 run 都沿用，下載 8 份封存後，publish.zsh 在上傳第一個 asset 後中止——**TS**：dbfc5db 的
+   `TRAPEXIT` 在每個 `$(...)` 結束時都執行，刪掉了讀回目錄。留下草稿 465479678（1 個 asset），Formula/scoop 未動。
+3. M4 修好 TS（`6bbb31b`）。tag **沒有移動**：封存是在 75b116a 建置並測試的。改在一個停在 v0.2.4 的暫存 worktree 裡，
+   只換上修好的 `publish.zsh`（以 `skip-worktree` 讓 porcelain 檢查保持乾淨），使用者先刪草稿再執行
+   `./publish.zsh 0.2.4 --publish`：16 份資產上傳並讀回、公開後再從公開 URL 逐一比對，成功。
+
+- **合併前的測試**（75b116a 的內容）：macOS 1640/0/1；aarch64 Linux guest（nohup，`/workspace/csv2-024`）1618/0/8，
+  T363 的權限案例在 root 下略過。csv2-win 在 Windows x86_64 本機：0 失敗、20 略過（T363 也略過；T203、T354 照舊略過，
+  所以 `install.zsh` 新的 rc 處理在 Windows 上沒有被執行到）。
+- **Formula/scoop**：publish.zsh 改寫並讀回，`4c83d3c` 提交；帶著它們 M4 整套測試 1640/0/1。`$TMPDIR` 沒有留下 `csv2-matrix.*`。
+- **節點升級**（2026-12-02）：第一次 `brew upgrade` 回報「0.2.3 already installed」——Formula 還沒推送，brew 讀的是
+  GitHub 上的檔案；推送 `4c83d3c` 後 M4 由 `helper/install_release.zsh csv2 0.2.4 --skip win --skip wsl --skip guest`
+  升級並讀回 `csv2 0.2.4 (v0.2.4 / 75b116a1)`（rc=3，因為刻意略過三個節點）。M6 經 multissh（`m6-tb2`）`brew upgrade`，
+  讀到同一個 build id，`-count -si --headers 1` 印出 1。Windows/WSL 已請 csv2-win、guest/prebuilt 已請 LinuxCS-M4，**尚未回報**。
+- **Windows 的整套測試沒有在 CI 跑**，與先前各版相同；windows-arm64 只建置與打包。
+
 ## ~~v0.2.3~~ 已出貨
 
 ### 2026-11-18：v0.2.3 出了，`-create`（SX）、`-log` 指向 `--value-file` 被拒絕（SZ）
