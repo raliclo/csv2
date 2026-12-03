@@ -15613,8 +15613,8 @@ $ grep 'csv2 -update' l1.log
 
 ## TR. 374ad3a 中沒有個別重現、也沒有專屬測試的其他修正
 
-以下是 agy 在同一個 commit 裡改的，M4 讀過 diff、完整套件通過，但**沒有**在 0.2.3 上逐條重現，
-也沒有專屬測試。列在這裡，讓日後的讀者知道它們存在、而且未經獨立驗證：
+以下是 agy 在同一個 commit 裡改的，M4 讀過 diff、完整套件通過，但當時**沒有**在 0.2.3 上逐條重現，
+也沒有專屬測試。2026-12-04 補上專屬案例，對應與驗證界線見本節末尾；沒有回頭逐條重跑 0.2.3。
 
 - index：拒絕尾端有多餘位元組、偏移量越界或非遞增、標頭結束位置超過檔案大小的 sidecar；寫 index 改用
   隨機後綴與排他開檔，並沿用資料檔的權限。
@@ -15638,6 +15638,34 @@ copyMode, a ChaCha20 counter precondition, parallel-search declines, Markdown
 BOM and separator-width checks, validating every decorated address, column
 names in -delete's log, zero width for DEL/C1, and the log-file warning's
 format.
+
+### Dedicated coverage added 2026-12-04 / 2026-12-04 補上的專屬涵蓋
+
+| Contract / 合約 | Test / 測試 |
+|---|---|
+| Checksum-valid malformed index: trailing bytes, header end beyond EOF, out-of-bounds and decreasing offsets; refusal and correct fallback / 檢查碼有效的畸形索引：尾端多餘位元組、標頭越界、格點越界與倒退；拒絕並正確退回掃描 | `test/test_csv2.zsh` T367 |
+| Markdown BOM, mismatched separator width, invalid UTF-8 header; every decorated address; delete log column name; log warning format; truncate-partial serial fallback / Markdown BOM、分隔列欄數、非法 UTF-8 標頭；全部裝飾位址；刪除日誌欄名；日誌警告格式；truncate-partial 退回序列 | T368 |
+| Unicode stat/access paths, append to existing files only, LF/CRLF and Ctrl-Z preservation, writing a file leaves stdout's CRT mode alone / Unicode stat/access 路徑、追加限既存檔案、保留 LF／CRLF 與 Ctrl-Z、寫檔不改 stdout CRT 模式 | `test/TRChecks.swift`, invoked by T212 through `verifications/module_api.zsh` / 由 T212 經 module_api 呼叫 |
+| Ignored SIGHUP survives temp registration, pointer cleared after cleanup, special permission bits excluded / 註冊暫存檔後仍忽略 SIGHUP、清理後指標歸零、不複製特殊權限位元 | `TRChecks.swift`, POSIX branches only / 僅 POSIX 分支 |
+| Index sidecar inherits private 0600 permissions; exclusive open refuses an existing file / 索引 sidecar 沿用私有的 0600 權限；排他開檔拒絕既存檔案 | `TRChecks.swift`; mode assertion POSIX only / 權限斷言僅 POSIX |
+| ChaCha20 final counter permits one block but traps on the next; DEL/C1 zero width / ChaCha20 最後計數器允許一個區塊、下一個觸發 trap；DEL／C1 零寬 | `TRChecks.swift` plus a separate overflow process / 加上獨立溢位行程 |
+| Random exclusive index temp creation, signal-mask ordering, short-read refusal during chunk planning / 隨機排他索引暫存檔、訊號遮蔽順序、區塊規劃短讀拒絕 | T369 source guards, not runtime race reproductions / 原始碼檢查，非執行期競態重現 |
+
+The internal harness is built with native Swift 6 and warnings as errors. If swiftc is absent, T212's existing
+explicit skip also means these internal checks were not run. On musl CI the CLI checks use the musl binary;
+the internal harness uses the runner's native toolchain. Windows-specific branches require a Windows run.
+Adversarial race timing still needs separate runtime evidence; static guards alone do not establish race safety.
+
+內部測試使用原生 Swift 6 建置，警告視為錯誤；若沒有 swiftc，T212 既有的明確略過也代表內部檢查未執行。
+musl CI 的 CLI 案例使用 musl 執行檔，內部測試則用 runner 原生工具鏈。Windows 專屬分支仍須 Windows 實跑。
+刻意安排的競態時序仍需各自的執行期證據；靜態防護檢查本身不證明競態安全性。
+
+Validation on 2026-12-04 / 2026-12-04 驗證：macOS 完整套件通過；Linux guest 完成建置、12 組
+跨平台位元組比對與第一版內部測試，但完整套件停在 T212 的 SwiftPM 空套件探測，已中止該次執行。
+最後補上的 sidecar 權限斷言目前只有 macOS 執行結果。Windows 專屬分支與完整 CI 結果仍待 runner 驗證。
+The final macOS suite passed. Linux built successfully and matched all 12 cross-platform outputs; its initial
+internal harness passed, but the suite stalled in T212's empty SwiftPM probe and was stopped. The final sidecar-mode
+assertion has macOS evidence only. Windows-specific branches and the full Windows CI still await runner results.
 
 ## TS. `publish.zsh` 的 `TRAPEXIT` 在每個 `$(...)` 結束時都會執行，上傳第一個 asset 後就刪掉讀回目錄，v0.2.4 發布中止（2026-12-02 發現並修正；dbfc5db 帶入，未出貨）
 

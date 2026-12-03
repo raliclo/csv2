@@ -101,6 +101,23 @@ swiftc -swift-version 6 -warnings-as-errors -O $LINKER_ARGS -emit-module -emit-l
        -o $WORK/$LIBNAME $SRCS || exit 1
 [[ -f $WORK/$LIBNAME ]] || { print -u2 -- "no library produced"; exit 1 }
 
+# Internal contracts cannot be reached through the public module surface.
+# 內部合約無法透過公開 module 表面測試，因此另以正式原始碼建置測試程式。
+swiftc -swift-version 6 -warnings-as-errors -O $LINKER_ARGS \
+    -o $WORK/tr-checks.exe $SRCS $ROOT/src/Index.swift \
+    $ROOT/test/TRChecks.swift || exit 1
+$WORK/tr-checks.exe || exit 1
+# Disable core files; the second block at the maximum counter MUST trap.
+# 關閉 core dump；最大計數器的第二個區塊必須觸發 trap。
+ulimit -c 0
+$WORK/tr-checks.exe --overflow > $WORK/tr-overflow.log 2>&1
+tr_rc=$?
+if (( tr_rc == 0 || tr_rc == 99 )); then
+    cat $WORK/tr-overflow.log
+    print -u2 -- 'FAIL TR counter overflow did not trap / TR 計數器溢位未觸發 trap'
+    exit 1
+fi
+
 # The client. Every type on the public list is named here, because a surface
 # that compiles but cannot be USED is the thing this is guarding against.
 # 客戶端。清單上每一個型別都在這裡被指名，因為「編得過但用不了的表面」正是這支腳本要防的東西。

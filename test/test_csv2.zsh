@@ -19476,6 +19476,93 @@ else
     bad "T366p logged command line: $_t366_cmd / 記錄的命令列如上"
 fi
 
+# T367: TR index shapes, with valid checksums so metadata guards are reached.
+# T367：TR 索引形狀；保留有效檢查碼，確保實際走到中繼資料檢查。
+printf 'a,b\n' > "$TMP/t367.csv"
+for _t367_n in {1..300}; do printf '%s,value\n' "$_t367_n" >> "$TMP/t367.csv"; done
+CSV2_INDEX_MIN_BYTES=0 "$CSV2" --build-index -i "$TMP/t367.csv" >/dev/null
+cp "$TMP/t367.csv.index" "$TMP/t367.good"
+CSV2_INDEX_MIN_BYTES=99999999 "$CSV2" -get 300:2 -i "$TMP/t367.csv" > "$TMP/t367.expected"
+for _t367_case in trailing header bounds decreasing; do
+    cp "$TMP/t367.good" "$TMP/t367.csv.index"
+    case $_t367_case in
+        trailing) printf X >> "$TMP/t367.csv.index"; _t367_off=16; _t367_value=256; _t367_reason=truncated ;;
+        header) _t367_off=48; _t367_value=999999; _t367_reason='header end' ;;
+        bounds) _t367_off=96; _t367_value=999999; _t367_reason='grid offsets' ;;
+        decreasing) _t367_off=112; _t367_value=0; _t367_reason='grid offsets' ;;
+    esac
+    if ! _t319_patch "$TMP/t367.csv.index" $_t367_off $_t367_value; then
+        bad "T367/$_t367_case fixture creation failed / 無法建立測試索引"
+        continue
+    fi
+    CSV2_INDEX_MIN_BYTES=0 "$CSV2" --verify-index -i "$TMP/t367.csv" > "$TMP/t367.out" 2> "$TMP/t367.err"
+    assert_eq "$?" 1 "T367/$_t367_case invalid index refused / 拒絕不合法索引"
+    assert_contains "$(cat "$TMP/t367.err")" "$_t367_reason" \
+        "T367/$_t367_case metadata guard reached / 確實執行中繼資料檢查"
+    CSV2_INDEX_MIN_BYTES=0 "$CSV2" -get 300:2 -i "$TMP/t367.csv" > "$TMP/t367.out" 2>/dev/null
+    assert_eq "$?" 0 "T367/$_t367_case fallback succeeds / 後備掃描成功"
+    assert_same "$TMP/t367.expected" "$TMP/t367.out" "T367/$_t367_case fallback bytes / 後備輸出位元組正確"
+done
+
+# T368: Markdown and CLI contracts grouped under TR.
+# T368：TR 所列的 Markdown 與 CLI 合約。
+printf '\357\273\277| a | b |\n| --- | --- |\n| x | y |\n' > "$TMP/t368.md"
+assert_eq "$(cell "$TMP/t368.md" 1 2)" y "T368a Markdown BOM is stripped / 移除 Markdown BOM"
+printf '| a | b |\n| --- |\n| x | y |\n' > "$TMP/t368-bad.md"
+"$CSV2" -get 1:1 -i "$TMP/t368-bad.md" > "$TMP/t368.out" 2> "$TMP/t368.err"
+assert_eq "$?" 1 "T368b separator width must match header / 分隔列欄數必須符合標頭"
+printf '\377,b\nx,y\n' > "$TMP/t368-bad.csv"
+"$CSV2" -md -i "$TMP/t368-bad.csv" > "$TMP/t368.out" 2> "$TMP/t368.err"
+assert_eq "$?" 1 "T368c Markdown rejects invalid UTF-8 headers / Markdown 拒絕非 UTF-8 標頭"
+printf 'a,TR_named_column\nx,y\nz,w\n' > "$TMP/t368.csv"
+for _t368_claims in first last; do
+    if [[ $_t368_claims == first ]]; then
+        _t368_addresses=('1:1 [A99]' '2:1 [A3]')
+    else
+        _t368_addresses=('1:1 [A2]' '2:1 [A99]')
+    fi
+    cp "$TMP/t368.csv" "$TMP/t368-edit.csv"
+    "$CSV2" -update "$_t368_addresses[1]" X -update "$_t368_addresses[2]" Z \
+        -i "$TMP/t368-edit.csv" --in-place > "$TMP/t368.out" 2> "$TMP/t368.err"
+    assert_eq "$?" 1 "T368d/$_t368_claims every decorated claim is checked / 每個裝飾位址宣稱都要檢查"
+    assert_same "$TMP/t368.csv" "$TMP/t368-edit.csv" "T368e/$_t368_claims invalid claim leaves input intact / 錯誤宣稱不改動原檔"
+done
+"$CSV2" -delete -cell 1:2 -i "$TMP/t368.csv" -o "$TMP/t368-deleted.csv" -log "$TMP/t368-delete.log" 2>/dev/null
+assert_eq "$?" 0 "T368f delete succeeds with named header / 有欄名標頭的刪除成功"
+assert_contains "$(cat "$TMP/t368-delete.log")" 'blank 1:TR_named_column:' "T368g delete log names column / 刪除日誌包含欄名"
+"$CSV2" -get 1:1 -i "$TMP/t368.csv" -log "$TMP" > "$TMP/t368.out" 2> "$TMP/t368.err"
+assert_eq "$?" 0 "T368h unwritable log does not fail read / 無法寫入日誌不影響讀取"
+assert_contains "$(cat "$TMP/t368.err")" 'csv2: cannot write log file' "T368i log warning uses standard prefix / 日誌警告使用標準前綴"
+if grep -qE 'WARN|[0-9]{4}-[0-9]{2}-[0-9]{2}' "$TMP/t368.err"; then
+    bad "T368j log warning carries timestamp or WARN / 日誌警告帶有時間戳或 WARN"
+else
+    ok "T368j log warning has no timestamp or WARN / 日誌警告沒有時間戳與 WARN"
+fi
+printf 'a,b\n甲,乙\nx,y\n' > "$TMP/t368.csv2"
+CSV2_PARALLEL_MIN_BYTES=0 "$CSV2" -contains x --truncate-partial -debug -i "$TMP/t368.csv2" \
+    > "$TMP/t368.out" 2> "$TMP/t368.err"
+assert_eq "$?" 0 "T368k truncate-partial search succeeds / truncate-partial 搜尋成功"
+assert_contains "$(cat "$TMP/t368.err")" 'single-threaded: --truncate-partial' "T368l truncate-partial declines parallel search / truncate-partial 拒絕平行搜尋"
+
+# T369: deterministic source guards for race windows; these are not race tests.
+# T369：競態窗口的確定性原始碼檢查；這些不是競態執行測試。
+_t369_index=$(sed -n '/func save(dataPath:/,/let encoded = encode()/p' "$ROOT/src/Index.swift")
+for _t369_guard in 'UInt32.random' 'Platform.openForWrite(path: candidate)'; do
+    assert_contains "$_t369_index" "$_t369_guard" "T369a index temp guard: $_t369_guard / 索引暫存檔防護"
+done
+_t369_forget=$(sed -n '/static func forgetTemp()/,/private static func readerHasGone()/p' "$ROOT/src/Platform.swift")
+if [[ $_t369_forget == *'sigprocmask(SIG_BLOCK'*'let p = doomedTemp'*'doomedTemp = nil'*'sigprocmask(SIG_SETMASK'*'free(p)'* ]]; then
+    ok "T369b forgetTemp masks signals around pointer exchange / forgetTemp 在交換指標時遮蔽訊號"
+else
+    bad "T369b forgetTemp lost signal mask ordering / forgetTemp 訊號遮蔽順序遺失"
+fi
+_t369_plan=$(sed -n '/private func planChunks(/,/^}/p' "$ROOT/src/Parallel.swift")
+if [[ $_t369_plan == *'if remaining > 0 {'*'throw fault('*'is shorter than when the search began'* ]]; then
+    ok "T369c chunk planning refuses short reads / 區塊規劃拒絕短讀"
+else
+    bad "T369c chunk planning lost short-read refusal / 區塊規劃短讀拒絕遺失"
+fi
+
 # T229's flag is consumed HERE, not in the block above, because T229 RUNS after
 # that block: its flag is not yet set when the block executes.
 #

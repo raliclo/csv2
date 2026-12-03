@@ -24,7 +24,18 @@ if errorlevel 1 (
     exit /b 1
 )
 
-set "_vswhere=C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe"
+:: Match the native Swift target, including arm64 under an emulated MSYS shell.
+set "_vcvars=vcvars64.bat"
+set "_vccomp=Microsoft.VisualStudio.Component.VC.Tools.x86.x64"
+set "_triple="
+for /f "usebackq delims=" %%T in (`swiftc -print-target-info ^| findstr /c:"triple"`) do if not defined _triple set "_triple=%%T"
+echo !_triple! | findstr /c:"aarch64" > nul
+if not errorlevel 1 (
+    set "_vcvars=vcvarsarm64.bat"
+    set "_vccomp=Microsoft.VisualStudio.Component.VC.Tools.ARM64"
+)
+set "_vsinstaller=C:\Program Files (x86)\Microsoft Visual Studio\Installer"
+set "_vswhere=%_vsinstaller%\vswhere.exe"
 where cl.exe > nul 2>&1
 if errorlevel 1 (
     if not exist "%_vswhere%" (
@@ -33,18 +44,19 @@ if errorlevel 1 (
         exit /b 1
     )
     set "_vsroot="
-    for /f "usebackq delims=" %%I in (`"%_vswhere%" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "_vsroot=%%I"
+    for /f "usebackq delims=" %%I in (`"%_vswhere%" -latest -products * -requires !_vccomp! -property installationPath`) do set "_vsroot=%%I"
     if not defined _vsroot (
         echo [FAIL] MSVC C++ tools not found by vswhere.
         exit /b 1
     )
-    if not exist "!_vsroot!\VC\Auxiliary\Build\vcvars64.bat" (
-        echo [FAIL] vcvars64.bat not found under "!_vsroot!"
+    if not exist "!_vsroot!\VC\Auxiliary\Build\!_vcvars!" (
+        echo [FAIL] !_vcvars! not found under "!_vsroot!"
         exit /b 1
     )
-    call "!_vsroot!\VC\Auxiliary\Build\vcvars64.bat" > nul
+    set "PATH=!PATH!;!_vsinstaller!"
+    call "!_vsroot!\VC\Auxiliary\Build\!_vcvars!" > nul
     if errorlevel 1 (
-        echo [FAIL] vcvars64.bat failed.
+        echo [FAIL] !_vcvars! failed.
         exit /b 1
     )
 )

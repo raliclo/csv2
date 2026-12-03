@@ -223,7 +223,7 @@ jobs:
         with:
           msystem: MSYS
           path-type: inherit
-          install: zsh zstd tar
+          install: zsh zstd tar diffutils vim
 
       # LF on Windows too: a CRLF checkout breaks every zsh script. The .bat
       # keeps CRLF through .gitattributes.
@@ -304,15 +304,33 @@ jobs:
             exit 1
           fi
 
-      # The whole suite, against the binary just built, on every Linux and
-      # macOS target -- the musl ones included, since a different libc is
+      # The whole suite, against the binary just built, on every target
+      # -- the musl ones included, since a different libc is
       # exactly where a CSV tool's behaviour could change unseen.
-      # 整套測試，對剛建好的執行檔，在每一個 Linux 與 macOS 目標上執行——包括 musl，因為換一套 libc
+      # 整套測試，對剛建好的執行檔，在每一個目標上執行——包括 musl，因為換一套 libc
       # 正是一個 CSV 工具的行為可能在沒人看見時改變的地方。
       - name: Test / 測試
         if: runner.os != 'Windows'
         shell: bash
         run: zsh ./test/test_csv2.zsh
+
+      - name: Test (Windows) / 完整測試（Windows）
+        if: runner.os == 'Windows'
+        shell: msys2 {0}
+        env:
+          LANG: C.UTF-8
+          LC_ALL: C.UTF-8
+        run: zsh ./test/test_csv2.zsh
+
+      # Keep diagnostics even when tests fail; packaging still requires success.
+      # 即使測試失敗也保留診斷；打包仍以測試成功為前提。
+      - name: Test logs / 測試紀錄
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: test-logs-${{ matrix.platform }}
+          path: test/test_csv2.log
+          if-no-files-found: ignore
 
       - name: Package / 打包
         if: runner.os != 'Windows'
@@ -346,8 +364,8 @@ jobs:
             dist/*.tar.zst.sha256
           if-no-files-found: error
 
-  # publish.zsh, the one publisher, run against the six archives just built.
-  # publish.zsh——唯一的發布者——對剛建好的六份封存執行。
+  # publish.zsh, the one publisher, run against the eight archives just built.
+  # publish.zsh——唯一的發布者——對剛建好的八份封存執行。
   publish:
     if: ${{ !cancelled() && inputs.release_version != '' && needs.build.result == 'success' }}
     needs: build
@@ -367,6 +385,7 @@ jobs:
           ref: refs/tags/${{ env.RELEASE_TAG }}
       - uses: actions/download-artifact@v7
         with:
+          pattern: csv2-*
           path: dist
           merge-multiple: true
       - name: Release notes build line / release notes 的建置行

@@ -928,13 +928,19 @@ Linux VM and the default build stay glibc, and the Linux release archives are
   略過 glibc 那兩份。0.1.9 那次六份封存的發布執行（41831258677）在發布之前被取消；它已推送的 `v0.1.9` tag 沒有
   任何 release，以 release.yml 的 `retag_unreleased` 移到新的頂端。
 
-**Not yet done / 尚未完成：**
+**Completed; reconciled 2026-12-04 / 已完成；2026-12-04 核對更新：**
 
-1. macos-x86_64 與 windows-arm64 在 Formula／scoop 裡沒有條目；publish.zsh 會發布它們，但改寫套件檔時
-   說「no entry, leaving it alone」。要加條目需要第一次多平台發布之後的真實 url 與 sha256。Formula 上方
-   「macOS x86_64 刻意缺席」的理由屆時也要改寫：CI 的 macos-26-intel 正是「在產生它的地方執行過」。
-2. README 的「安裝發行版」仍寫四份封存，那是 v0.1.8 的事實；0.1.9 發布後再改。
-3. plan.md 的「Linux 發行建置（`-musl`）全靜態」方塊：等 linux-x86_64-musl 的整套測試在 CI 上通過才勾。
+1. [`Formula/csv2.rb`](../Formula/csv2.rb) 已有 macOS x86_64，
+   [`scoop/csv2.json`](../scoop/csv2.json) 已有 Windows arm64；兩者都有 v0.2.4 的正式 URL 與 SHA-256。
+   Both package manifests now contain the previously missing architectures with release URLs and checksums.
+2. README 的「安裝發行版」已說明八份封存，v0.2.4 的發布紀錄也列出八個目標。
+   The README and release record already describe all eight archives.
+3. [`plan/plan.md`](../plan/plan.md) 的 Linux `-musl` 全靜態驗證已勾選；下方 v0.2.4 紀錄有兩種 Linux 架構的
+   musl 完整套件結果。The static-musl checklist is checked, with full-suite results recorded below for both Linux architectures.
+
+Windows CI follow-up / Windows CI 後續：發布 workflow 已加入 x86_64 與 arm64 的完整套件步驟，
+在打包前執行並保存測試 log；這是 CI 設定的補齊，實際 runner 結果仍須由後續 CI 執行確認。
+The workflow now gates both Windows archives on the full suite and retains logs; runner results remain to be confirmed by a CI run.
 
 ## ~~v0.2.4~~ 已出貨
 
