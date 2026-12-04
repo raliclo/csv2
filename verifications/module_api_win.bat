@@ -63,5 +63,5 @@ if errorlevel 1 (
 
 set "CSV2_MSVC_READY=1"
 set "MSYS2_ARG_CONV_EXCL="
-zsh.exe "%~dp0module_api.zsh"
+zsh.exe verifications/module_api.zsh
 exit /b %errorlevel%

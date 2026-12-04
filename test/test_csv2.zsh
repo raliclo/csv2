@@ -19342,7 +19342,7 @@ assert_eq "$(sed -n '3p' "$TMP/t228e.md")" '|same|open|' \
 # T229 —— symlink 的備份凍結目標舊位元組；不可成為另一個跟著目標一起被改的連結。
 printf 'name,status\na,old\n' > "$TMP/t229_target.csv"
 cp "$TMP/t229_target.csv" "$TMP/t229_before.csv"
-if ln -s "$TMP/t229_target.csv" "$TMP/t229_link.csv" 2>/dev/null; then
+if (( HAVE_SYMLINKS )) && ln -s "$TMP/t229_target.csv" "$TMP/t229_link.csv" 2>/dev/null; then
     assert_succeeds "T229a --backup through a symlink succeeds / 經 symlink 的 --backup 成功" -- \
         "$CSV2" -update 1:2 new -i "$TMP/t229_link.csv" --in-place --backup
     if [[ -f "$TMP/t229_link.csv.bak" && ! -L "$TMP/t229_link.csv.bak" ]]; then

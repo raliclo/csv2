@@ -15722,3 +15722,28 @@ $ PATH="/tmp/tt_fake:$PATH" ./verifications/module_api.zsh
 **修正**：在 `verifications/module_api.zsh` 加入純 zsh、不依賴外部 `timeout(1)`（macOS 原廠沒有）的 `run_with_timeout`，包住 `spm_probe` 的 `swift build`（預設 `CSV2_SPM_PROBE_TIMEOUT=60` 秒，可由環境變數覆寫）。逾時時先送 `SIGTERM`、兩秒後送 `SIGKILL`，回傳 `124` 並印出符合 T212 判別規則的 `SKIP  SwiftPM empty probe timed out ... so the SPM path is unchecked`（附帶 log 尾行）。T370a–b 直接抽取並驗證 `run_with_timeout` 的正常回傳與逾時中止行為。
 
 `verifications/module_api.zsh` ran the empty `spm_probe` `swift build` with no timeout, so when SwiftPM stalled on the offline Linux guest (2026-12-04 validation of `d0d72bc`), `T212` hung indefinitely instead of taking the `SKIP` branch. Fixed with a pure-zsh `run_with_timeout` helper (default `CSV2_SPM_PROBE_TIMEOUT=60`, portable across macOS/Linux/busybox/MSYS2 with no `timeout(1)` dependency) that terminates a stalled probe and reports an explicit `SKIP ... SPM path is unchecked` line; verified by T370a–b.
+
+## TU. Windows CI 的 `module_api_win.bat` 以反斜線路徑呼叫 `zsh.exe "%~dp0module_api.zsh"`，導致 T212 找不到 `src/Platform.swift`（2026-12-04 修正）
+
+來源：2026-12-04 `d0d72bc` 首次啟用 Windows 完整測試 CI（run `47221944341`），`windows-x86_64` 與 `windows-arm64` 皆於 T212 失敗：`FAIL T212 missing src/Platform.swift`。
+
+```
+# module_api_win.bat 第 13 行已 cd /d "%~dp0.." 切到 repo 根目錄，
+# 但第 66 行傳入 Windows 反斜線路徑：
+zsh.exe "%~dp0module_api.zsh"   # $0 = D:\a\csv2\csv2\verifications\module_api.zsh
+# MSYS2 zsh 的 ${0:A:h:h} 不把反斜線視為路徑分隔符，解出的 ROOT 不是 repo 根目錄。
+```
+
+**修正**：`verifications/module_api_win.bat` 第 66 行改傳 POSIX 相對路徑 `zsh.exe verifications/module_api.zsh`（第 13 行已位於 repo 根目錄）。
+
+In `verifications/module_api_win.bat`, passing `"%~dp0module_api.zsh"` gave MSYS2 `zsh.exe` a backslash Windows path, breaking `ROOT=${0:A:h:h}` and causing `T212` to fail with `missing src/Platform.swift` on Windows CI (`47221944341`). Fixed by passing `verifications/module_api.zsh` from the repo root (`cd /d "%~dp0.."`).
+
+## TV. T229／T320 以 `ln -s` 成功與否取代 `HAVE_SYMLINKS`，在 Windows MSYS2 上複製檔案並失敗（2026-12-04 修正）
+
+來源：2026-12-04 `d0d72bc` Windows 完整測試 CI（run `47221944341`），`T229d`/`T229e`/`T320b`/`T320c` 在 `windows-x86_64` 與 `windows-arm64` 皆失敗，而同一趟裡使用 `(( HAVE_SYMLINKS ))` 的 `T43h`/`T129a-d`/`T130a-c`/`T337`/`T363` 皆正確略過。
+
+**成因**：MSYS2 未啟用原生 symlink 時，`ln -s` 會**複製檔案**並以 rc=0 結束，所以 `if ln -s ...` 誤判系統支援 symlink，後續斷言 symlink 未被取代且目標檔被改寫全部失敗。
+
+**修正**：`test/test_csv2.zsh` 的 T229 條件改為 `if (( HAVE_SYMLINKS )) && ln -s ...`，與其他所有 symlink 測試共用同一份執行期探測。
+
+`T229`/`T320` tested `if ln -s ...` instead of `(( HAVE_SYMLINKS ))`; on MSYS2 without native symlinks `ln -s` copies the file and exits 0, causing `T229d`/`T229e`/`T320b`/`T320c` to fail on Windows CI (`47221944341`). Fixed to guard with `(( HAVE_SYMLINKS ))`.
