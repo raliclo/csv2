@@ -19563,6 +19563,20 @@ else
     bad "T369c chunk planning lost short-read refusal / 區塊規劃短讀拒絕遺失"
 fi
 
+# T370: module_api.zsh's pure-zsh timeout guard for the empty SwiftPM probe (TT).
+# T370：module_api.zsh 空 SwiftPM 探測的純 zsh 逾時保護（TT）。
+_t370_fn=$TMP/t370-fn.zsh
+LC_ALL=C sed -n '/^run_with_timeout() {/,/^}/p' "$ROOT/verifications/module_api.zsh" > "$_t370_fn"
+if ! LC_ALL=C grep -q '^run_with_timeout() {' "$_t370_fn"; then
+    bad "T370a could not extract run_with_timeout from module_api.zsh / 無法從 module_api.zsh 抽出 run_with_timeout"
+    bad "T370b could not extract run_with_timeout from module_api.zsh / 無法從 module_api.zsh 抽出 run_with_timeout"
+else
+    _t370_a=$(zsh -c 'source "$1"; run_with_timeout 5 "$2" "$3" zsh -c "exit 7"; print -r -- $?' -- "$_t370_fn" "$TMP" "$TMP/t370a.log")
+    assert_eq "$_t370_a" "7" "T370a run_with_timeout returns the child's exit status when it finishes in time / 指令在逾時前結束時回傳子行程退出碼"
+    _t370_b=$(zsh -c 'source "$1"; run_with_timeout 1 "$2" "$3" sleep 10; print -r -- $?' -- "$_t370_fn" "$TMP" "$TMP/t370b.log")
+    assert_eq "$_t370_b" "124" "T370b run_with_timeout terminates a stalled probe and returns 124 / 探測停滯時中止並回傳 124"
+fi
+
 # T229's flag is consumed HERE, not in the block above, because T229 RUNS after
 # that block: its flag is not yet set when the block executes.
 #

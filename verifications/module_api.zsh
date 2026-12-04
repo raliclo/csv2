@@ -258,6 +258,39 @@ PKG
 # 「SPM 建置不成功」是兩句不同的話：這個 package 壞了，或者 SwiftPM 在這裡根本跑不起來。guest 是
 # 從一個沒有網路的 tar payload 建置的，工具鏈也是為了交叉編譯而組起來的，而一個空 package 是分辨
 # 這兩件事最便宜的方式。少了它，guest 會為一個「在它上面用 swiftc 建得好好的」module 回報缺陷。
+# Pure-zsh timeout helper (stock macOS has no timeout(1) and busybox timeout
+# syntax varies). Runs the command with `exec` so $pid is the command itself,
+# polls once a second with no orphaned sleep holding stdout/stderr open, and
+# returns 124 on timeout. TT.
+# 純 zsh 逾時輔助函式（原廠 macOS 沒有 timeout(1)，busybox timeout 語法也不一致）。
+# 以 `exec` 執行讓 $pid 就是指令本身，每秒輪詢一次且不會留下握著管線的孤兒 sleep；
+# 逾時回傳 124。TT。
+run_with_timeout() {   # run_with_timeout <seconds> <dir> <log> <cmd...>
+    local secs=$1 dir=$2 log=$3
+    shift 3
+    (
+        cd "$dir" || exit 1
+        exec "$@" > "$log" 2>&1
+    ) &
+    local pid=$!
+    local elapsed=0 timed_out=0
+    while kill -0 $pid 2>/dev/null; do
+        if (( elapsed >= secs )); then
+            timed_out=1
+            kill -TERM $pid 2>/dev/null || true
+            sleep 2
+            kill -KILL $pid 2>/dev/null || true
+            break
+        fi
+        sleep 1
+        (( elapsed += 1 ))
+    done
+    local rc=0
+    wait $pid 2>/dev/null || rc=$?
+    (( timed_out )) && return 124
+    return $rc
+}
+
 spm_probe=$WORK/spm_probe
 mkdir -p $spm_probe/Sources/Probe
 print -r -- 'public let probe = 1' > $spm_probe/Sources/Probe/Probe.swift
@@ -266,7 +299,15 @@ cat > $spm_probe/Package.swift <<'PKG'
 import PackageDescription
 let package = Package(name: "Probe", targets: [.target(name: "Probe")])
 PKG
-if ! ( cd $spm_probe && swift build -Xswiftc -warnings-as-errors > $WORK/spm_probe.log 2>&1 ); then
+spm_probe_timeout=${CSV2_SPM_PROBE_TIMEOUT:-60}
+[[ $spm_probe_timeout == <-> && $spm_probe_timeout -ge 1 ]] || spm_probe_timeout=60
+spm_probe_rc=0
+run_with_timeout $spm_probe_timeout $spm_probe $WORK/spm_probe.log swift build -Xswiftc -warnings-as-errors || spm_probe_rc=$?
+if (( spm_probe_rc == 124 )); then
+    print -r -- "SKIP  SwiftPM empty probe timed out after ${spm_probe_timeout}s, so the SPM path is unchecked / SwiftPM 空套件探測逾時 ${spm_probe_timeout} 秒，SPM 那條路徑未檢查"
+    [[ -s $WORK/spm_probe.log ]] && print -r -- "      $(tail -1 $WORK/spm_probe.log)"
+    exit 0
+elif (( spm_probe_rc != 0 )); then
     print -r -- "SKIP  SwiftPM cannot build even an empty package here, so the SPM path is unchecked / SwiftPM 在這裡連一個空 package 都建不起來，SPM 那條路徑未檢查"
     print -r -- "      $(tail -1 $WORK/spm_probe.log)"
     exit 0

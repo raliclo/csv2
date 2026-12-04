@@ -15703,3 +15703,22 @@ publish stopped after creating a draft with one asset. TRAPEXIT now returns
 at once when ZSH_SUBSHELL is non-zero; verified with the same minimal script.
 No automated test: publish.zsh only runs against GitHub.
 
+
+## TT. `verifications/module_api.zsh` 的空 SwiftPM 探測沒有逾時保護，Linux guest 卡在 `swift build` 時 T212 永久停滯（2026-12-04 修正，T370）
+
+來源：2026-12-04 驗證 `d0d72bc`（TR 補測）時，Linux guest 完整測試套件停在 T212 的空 SwiftPM 探測而被迫中止（見上方 TR 驗證紀錄）。
+
+```
+# 模擬一個掛住的 swift 放在 PATH 前方：
+$ mkdir -p /tmp/tt_fake && printf '#!/usr/bin/env zsh\nsleep 30\n' > /tmp/tt_fake/swift && chmod +x /tmp/tt_fake/swift
+$ PATH="/tmp/tt_fake:$PATH" ./verifications/module_api.zsh
+# 修正前：空套件探測沒有逾時，整支 T212 一直等下去直到被強制中止
+```
+
+**成因**：`verifications/module_api.zsh` 的 `spm_probe` 原意是「SwiftPM 在該環境跑不起來時乾淨 `SKIP`」，讓 `swiftc` 編譯的 `CSV2Core` 與 `TRChecks` 仍能完成並回報；但它只處理 `swift build` **以非零結束**的情況，沒有處理 `swift build` 在無網路／低記憶體的 Linux guest 上**掛住不返回**的情況。
+
+**影響**：整個 `./test/test_csv2.zsh` 在 T212 卡死，連帶讓後段測試無法執行。
+
+**修正**：在 `verifications/module_api.zsh` 加入純 zsh、不依賴外部 `timeout(1)`（macOS 原廠沒有）的 `run_with_timeout`，包住 `spm_probe` 的 `swift build`（預設 `CSV2_SPM_PROBE_TIMEOUT=60` 秒，可由環境變數覆寫）。逾時時先送 `SIGTERM`、兩秒後送 `SIGKILL`，回傳 `124` 並印出符合 T212 判別規則的 `SKIP  SwiftPM empty probe timed out ... so the SPM path is unchecked`（附帶 log 尾行）。T370a–b 直接抽取並驗證 `run_with_timeout` 的正常回傳與逾時中止行為。
+
+`verifications/module_api.zsh` ran the empty `spm_probe` `swift build` with no timeout, so when SwiftPM stalled on the offline Linux guest (2026-12-04 validation of `d0d72bc`), `T212` hung indefinitely instead of taking the `SKIP` branch. Fixed with a pure-zsh `run_with_timeout` helper (default `CSV2_SPM_PROBE_TIMEOUT=60`, portable across macOS/Linux/busybox/MSYS2 with no `timeout(1)` dependency) that terminates a stalled probe and reports an explicit `SKIP ... SPM path is unchecked` line; verified by T370a–b.
