@@ -15662,10 +15662,17 @@ musl CI 的 CLI 案例使用 musl 執行檔，內部測試則用 runner 原生�
 
 Validation on 2026-12-04 / 2026-12-04 驗證：macOS 完整套件通過；Linux guest 完成建置、12 組
 跨平台位元組比對與第一版內部測試，但完整套件停在 T212 的 SwiftPM 空套件探測，已中止該次執行。
-最後補上的 sidecar 權限斷言目前只有 macOS 執行結果。Windows 專屬分支與完整 CI 結果仍待 runner 驗證。
-The final macOS suite passed. Linux built successfully and matched all 12 cross-platform outputs; its initial
-internal harness passed, but the suite stalled in T212's empty SwiftPM probe and was stopped. The final sidecar-mode
-assertion has macOS evidence only. Windows-specific branches and the full Windows CI still await runner results.
+最後補上的 sidecar 權限斷言當時只有 macOS 執行結果。
+
+CI validation update (2026-12-04, checked 2026-12-08) / CI 驗證更新（2026-12-04 執行，2026-12-08 核對）：
+修正 TT、TU、TV 後，於 `b8534a1`（GitHub Actions run `47237934531`）**全部 8 個平台**通過完整測試與
+`TRChecks.swift`：`macos-arm64`、`macos-x86_64`、`linux-x86_64-glibc`、`linux-x86_64-musl`、
+`linux-aarch64-glibc`、`linux-aarch64-musl`、`windows-x86_64` 與 `windows-arm64`（包含 Windows 專屬分支
+與 Linux/macOS 的 sidecar `0600` 權限斷言）。
+After fixing TT, TU, and TV, commit `b8534a1` (GitHub Actions run `47237934531`) passed the full test suite and
+`TRChecks.swift` on all 8 platforms (`macos-arm64`, `macos-x86_64`, `linux-x86_64-glibc`, `linux-x86_64-musl`,
+`linux-aarch64-glibc`, `linux-aarch64-musl`, `windows-x86_64`, and `windows-arm64`), closing the Linux POSIX
+sidecar-mode and Windows CI verification gaps.
 
 ## TS. `publish.zsh` 的 `TRAPEXIT` 在每個 `$(...)` 結束時都會執行，上傳第一個 asset 後就刪掉讀回目錄，v0.2.4 發布中止（2026-12-02 發現並修正；dbfc5db 帶入，未出貨）
 
