@@ -20,11 +20,11 @@ English documentation: [README.md](README.md)。
 執行檔、並讓它讀一個 CSV**。v0.1.8 與更早的版本發布四份。
 
 ```sh
-curl -LO https://github.com/raliclo/csv2/releases/download/v0.2.4/csv2-0.2.4-macos-arm64.tar.zst
-curl -LO https://github.com/raliclo/csv2/releases/download/v0.2.4/csv2-0.2.4-macos-arm64.tar.zst.sha256
-sha256sum -c csv2-0.2.4-macos-arm64.tar.zst.sha256
-zstd -d csv2-0.2.4-macos-arm64.tar.zst -c | tar -x
-./csv2-0.2.4-macos-arm64/csv2 --version
+curl -LO https://github.com/raliclo/csv2/releases/download/v0.2.5/csv2-0.2.5-macos-arm64.tar.zst
+curl -LO https://github.com/raliclo/csv2/releases/download/v0.2.5/csv2-0.2.5-macos-arm64.tar.zst.sha256
+sha256sum -c csv2-0.2.5-macos-arm64.tar.zst.sha256
+zstd -d csv2-0.2.5-macos-arm64.tar.zst -c | tar -x
+./csv2-0.2.5-macos-arm64/csv2 --version
 ```
 
 其餘的把 `macos-arm64` 換成 `macos-x86_64`、`linux-x86_64-musl`、`linux-aarch64-musl`、`linux-x86_64-glibc`、
@@ -153,8 +153,8 @@ Static Linux SDK；會在 swift_tar 與 multissh 找的那些位置尋找，或�
 ### 發布所有平台
 
 ```zsh
-./publish_matrix.zsh 0.2.4              # 說出它會做什麼
-./publish_matrix.zsh 0.2.4 --publish    # 打 tag、等 CI、下載、./publish.zsh
+./publish_matrix.zsh 0.2.5              # 說出它會做什麼
+./publish_matrix.zsh 0.2.5 --publish    # 打 tag、等 CI、下載、./publish.zsh
 ```
 
 `.github/workflows/release.yml` 建置、測試並打包八個目標，每一個都在它自己平台的 runner 上：x86_64 與
@@ -1025,7 +1025,7 @@ csv2 不提供的東西，以及改用什麼：
 | 不提供 | 改用什麼 |
 |---|---|
 | 欄位投影（`-cols`） | `csv2 -r --json -i f.csv \| jq -r 'select(.record) \| .fields.license'`。`select(.record)` 不是可省的：少了它，兩行 meta 會以 `null` 的形式混進你的欄位清單。或逐格 `-get`，迴圈的上界用 `csv2 -count -i f.csv`。兩條路都經過 `--json`，而 `--json` 會**拒絕**一個含非 UTF-8 位元組的檔案——那種檔案 `-get` 讀得好好的 |
-| 快速搜尋純文字 log | 如果只要行，用 `rg` 或 ugrep。在 212 MB、2,000,000 行的 `sample_data` log 上（M4，2026-12-10），`-contains status=500` 花 0.33 秒，`rg -F` 0.03 秒，macOS 內建的 `/usr/bin/grep -F` 0.9 秒；`--regex 'status=500\|ERROR worker-7 '` 花 1.2 秒。在無副檔名的檔案上，一般搜尋、以及由純字面字串交替組成的 `--regex`，會略過不含該文字的行而不解析；`.csv`／`.csv2` 仍逐筆解析，因為每一筆都要驗證。取一段行也快：`csv2 --build-index -i app.log` 之後，`-mid 1999900,1999910` 花 0.02 秒，`-count` 只讀 sidecar；沒有 index 時各花 0.67 秒與 0.38 秒。CI 每次建置都在每個平台上記錄同一組比較，Windows 上包含 Select-String（`verifications/search_speed.zsh`，見各 job 的 summary）。（以前列在這裡的整格搜尋與不分大小寫，現在是 `--regex '^MIT$'` 與 `--regex '(?i)mit'`。） |
+| 快速搜尋純文字 log | 如果只要行，用 `rg` 或 ugrep。在 212 MB、2,000,000 行的 `sample_data` log 上（M4，2026-12-10），`-contains status=500` 花 0.33 秒，`rg -F` 0.03 秒，macOS 內建的 `/usr/bin/grep -F` 0.9 秒；`--regex 'status=500\|ERROR worker-7 '` 花 1.2 秒。在無副檔名的檔案上，一般搜尋、以及由純字面字串交替組成的 `--regex`，會略過不含該文字的行而不解析；`.csv`／`.csv2` 仍逐筆解析，因為每一筆都要驗證。取一段行也快：`csv2 --build-index -i app.log` 之後，`-mid 1999900,1999910` 花 0.02 秒，`-count` 只讀 sidecar；沒有 index 時各花 0.67 秒與 0.38 秒。CI 每次建置都在每個平台上記錄同一組比較，Windows 上包含 Select-String（`verifications/search_speed.zsh`，見各 job 的 summary，附 runner 的 CPU、核心數、記憶體與作業系統）；每次發布會把那次執行的八份併進 `verifications/ci_speed_log.csv2`，日後的數字才能與同一類機器比較。（以前列在這裡的整格搜尋與不分大小寫，現在是 `--regex '^MIT$'` 與 `--regex '(?i)mit'`。） |
 | 一次「不管在哪一欄」的搜尋 | `-contains` 比對的是**每一欄**裡的子字串，因此 `-contains MIT` 也會找到 `transMITter`——見下方最後一個範例。要限定範圍請用 `--search-column license`，或 `--search-row`／`--search-cell` |
 | 跳過 `#` 註解行 | 沒有任何東西做得到，而且是刻意的：`#` 是資料，而 `#id` 是合法的欄名，跳過它就等於去猜哪些行是資料。那道拒絕會在任何**只有一個欄位**的行上指名那個 `#`，不論它在哪裡——但觸發條件是**欄數**，所以 `#comment,x` 在兩欄檔案裡是資料、rc=0。要逐行原樣讀取，請以沒有副檔名的名字讀它 |
 | 只讀標頭 | `csv2 -head 1 --json -i f.csv \| head -1 \| jq -r '.meta.header[]'`——那行 meta 帶著 `header`；沒有任何動詞只回傳欄名。輸入是 `.lines` 時根本沒有 `header` 這個鍵 |
