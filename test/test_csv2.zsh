@@ -19735,6 +19735,44 @@ else
     bad "T373e $(print -r -- $_t373_cr | head -1) / 訊息如上"
 fi
 
+# ---------------------------------------------------------------------
+# T374 -- the .lines prefilter for --regex literal alternations (Phase 16 C).
+# T374 —— --regex 字面交替在 .lines 上的預篩（第 16 階段 C）。
+#
+# When every top-level alternative is a plain literal, a line holding none
+# of them cannot match, and it is skipped only if it is all ASCII -- so a
+# non-UTF-8 line still reaches the matcher and is refused, as T371k pins for
+# CSV. A build without that ASCII guard gave 172 differences in the fuzz.
+# Any other pattern takes the full path.
+# 當每一個頂層分支都是純字面字串時，一個都不含的行不可能命中，而且只有全是 ASCII 時才略過——所以非 UTF-8 的行仍會
+# 到達比對器並被拒絕，一如 T371k 對 CSV 所釘住的。少了那道 ASCII 守衛的建置，在模糊測試中產生 172 處差異。
+# 其他任何樣式都走完整路徑。
+# ---------------------------------------------------------------------
+_t374_dbg=$("$CSV2" -contains 'MIT|x,y' --regex -debug -i "$TMP/t373" 2>&1 >/dev/null)
+if [[ $_t374_dbg == *"prefilter on (2 literals)"* ]]; then
+    ok "T374a a literal alternation under --regex takes the prefilter / --regex 的字面交替走預篩"
+else
+    bad "T374a $(print -r -- $_t374_dbg | grep -i prefilter | head -1) / 訊息如上"
+fi
+assert_eq "$("$CSV2" -contains 'MIT|"q"' --regex --json -i "$TMP/t373")" \
+    "$("$CSV2" -contains 'MIT|"q"' --regex --json --debug=trace -i "$TMP/t373" 2>/dev/null)" \
+    "T374b prefiltered --regex --json equals the full parse / 預篩後的 --regex --json 與完整解析相同"
+_t374_np=0
+for _t374_p in '(?i)mit' '^MIT' 'M.T' 'MIT|' 'MI\x54'; do
+    [[ $("$CSV2" -contains "$_t374_p" --regex -debug -i "$TMP/t373" 2>&1 >/dev/null) == *prefilter* ]] && _t374_np=$((_t374_np + 1))
+done
+assert_eq "$_t374_np" "0" \
+    "T374c a flag, an anchor, a dot, an empty alternative and an escape all decline / 旗標、錨點、句點、空分支與跳脫都不走預篩"
+# Record 2 holds neither literal and is not UTF-8: it must still be refused.
+# 第 2 筆兩個字面字串都不含，而且不是 UTF-8：它仍必須被拒絕。
+printf 'a\nx\xffy\nMIT\n' > "$TMP/t374_nu"
+_t374_nu=$("$CSV2" -contains 'MIT|zz' --regex -i "$TMP/t374_nu" 2>&1)
+if [[ $? -ne 0 && $_t374_nu == *"record 2"* && $_t374_nu == *"not UTF-8"* ]]; then
+    ok "T374d a non-UTF-8 line without the literals is still refused, naming its record / 不含字面字串的非 UTF-8 行仍被拒絕，並指名紀錄"
+else
+    bad "T374d $(print -r -- $_t374_nu | head -1) / 訊息如上"
+fi
+
 # T229's flag is consumed HERE, not in the block above, because T229 RUNS after
 # that block: its flag is not yet set when the block executes.
 #

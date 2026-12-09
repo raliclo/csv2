@@ -709,10 +709,10 @@ public final class RecordParser {
     /// (no LF, no CR), true means no record holding exactly those bytes can be
     /// part of the output. Such a record is counted and its bytes passed over;
     /// the sink never sees it. The caller decides when that is safe -- see
-    /// `lineSkipNeedle` in Run.swift.
+    /// `lineSkip` in Run.swift.
     /// 第 16 階段 B。由 `.lines` 輸入上的搜尋設定：給定一行的位元組（不含 LF、CR），回傳 true 表示「恰好是這些
     /// 位元組的紀錄不可能出現在輸出裡」。這樣的紀錄只計數、略過它的位元組；sink 永遠看不到它。何時安全由呼叫端
-    /// 決定——見 Run.swift 的 `lineSkipNeedle`。
+    /// 決定——見 Run.swift 的 `lineSkip`。
     var skipLine: ((UnsafeBufferPointer<UInt8>) -> Bool)?
     private(set) var linesSkipped = 0
 

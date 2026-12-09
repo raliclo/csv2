@@ -15,6 +15,25 @@ import Foundation
 /// 比對的是解碼後的值，不是原始位元組。在 `a,"b,c",d` 中搜尋 `b,c` 必須命中
 /// 欄位 2；比對原始位元組會「找到」它，但那個位置跨越了引號，無法對應到任何
 /// 單一儲存格。
+/// The literals a `--regex` pattern is an alternation of, or nil when any
+/// top-level alternative is not a plain literal (Phase 16 C). Plain means
+/// none of ICU's metacharacters `\\ ^ $ . | ? * + ( ) [ ] { }`, so the
+/// alternative matches exactly its own characters and nothing else, and a
+/// cell can match only by containing one of them. An empty alternative
+/// matches everywhere and makes the answer nil.
+/// `--regex` 樣式所交替的字面字串；任何頂層分支不是純字面字串時回傳 nil（第 16 階段 C）。純字面指不含 ICU 的
+/// 中繼字元 `\\ ^ $ . | ? * + ( ) [ ] { }`，於是該分支恰好比對它自己的字元、別無其他，一格只有含其中之一才可能
+/// 命中。空的分支到處都能比對，答案就是 nil。
+func literalAlternatives(_ pattern: String) -> [[UInt8]]? {
+    let meta: Set<UInt8> = Set("\\^$.?*+()[]{}".utf8)
+    var out: [[UInt8]] = []
+    for alt in [UInt8](pattern.utf8).split(separator: UInt8(ascii: "|"), omittingEmptySubsequences: false) {
+        if alt.isEmpty || alt.contains(where: { meta.contains($0) }) { return nil }
+        out.append(Array(alt))
+    }
+    return out.isEmpty ? nil : out
+}
+
 /// bytesContain over a buffer the parser lends, without copying the line out
 /// (Phase 16 B). Same answer as bytesContain for the same bytes.
 /// 對解析器借出的緩衝區做 bytesContain，不把那一行複製出來（第 16 階段 B）。同樣的位元組，答案與 bytesContain 相同。

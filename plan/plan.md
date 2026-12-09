@@ -4272,7 +4272,7 @@ CR 之外沒有東西要驗證，而含 CR 的行永遠不會被略過。`.csv2`
 - [x] baseline recorded on M4 (`perf-baseline`)
 - [ ] A: the parser keeps the suite at 0 FAIL on macOS, Linux guest and CI, chunk-boundary runs read as byte by byte (T372a–e), and `perf-A` is recorded
 - [ ] B (`.lines` only, see above): prefiltered output equals the full parse byte for byte, including record numbers after a hit-free stretch, lines holding a CR, and searches that must decline (T373a–e); `perf-B` recorded
-- [ ] C: prefiltered `--regex` equals the unfiltered output byte for byte; non-literal patterns take the old path; `perf-C` recorded
+- [ ] C (`.lines`, as B): prefiltered `--regex` equals the unfiltered output byte for byte; a flag, anchor, dot, empty alternative or escape declines; a non-UTF-8 line without the literals is still refused (T374a–d); `perf-C` recorded
 
 ## 待決問題
 
