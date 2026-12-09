@@ -208,6 +208,9 @@ case $OSTYPE in
         hw_os="${hw_os:+$hw_os, }$(uname -sr)"
         ;;
 esac
+# Windows pads the name with spaces ("AMD EPYC 9V45 96-Core Processor    ").
+# Windows 會在名稱後補空白（"AMD EPYC 9V45 96-Core Processor    "）。
+hw_cpu=$(print -r -- "$hw_cpu" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//; s/[[:space:]][[:space:]]*/ /g')
 : ${hw_cpu:=unknown} ${hw_cores:=unknown} ${hw_mem:=unknown}
 platform=${CSV2_PLATFORM:-$OSTYPE-$(uname -m)}
 runner=${CSV2_RUNNER:-local}
