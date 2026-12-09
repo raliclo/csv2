@@ -19788,6 +19788,48 @@ else
     bad "T374d $(print -r -- $_t374_nu | head -1) / 訊息如上"
 fi
 
+echo "--- T375: the suite's own greps hold with ugrep as grep (TW) / T375：以 ugrep 當 grep 時，測試自己的 grep 仍成立（TW） ---"
+# TW. With ugrep 7.8.5 first on PATH as `grep`, T355 and T357a missed a
+# mid-pattern `$` (an anchor to ugrep, a literal to GNU/BSD grep) and T241a
+# extracted none of its flags (an ugrep bug, `echo aXPP | ugrep -cE
+# 'a[A-Z]*PP'` printing 0 on macOS arm64). The fixture holds exactly those
+# shapes: a `$(...)` name matched as a fixed string, and `${T..._SKIPPED:-0}`
+# uses -- two on one line, one in a comment that must not count.
+# (a) and (b) run with the system grep; (c) and (d) repeat them with ugrep
+# linked as `grep` first on PATH, when ugrep is installed.
+# TW。把 ugrep 7.8.5 以 `grep` 之名放在 PATH 最前面時，T355 與 T357a 漏掉樣式中段的 `$`（ugrep 當錨點，
+# GNU／BSD grep 當字元），T241a 一個旗標都抽不出來（ugrep 的錯誤：macOS arm64 上 `echo aXPP | ugrep
+# -cE 'a[A-Z]*PP'` 印 0）。fixture 正好是這些形狀：以固定字串比對的 `$(...)` 名稱，以及
+# `${T..._SKIPPED:-0}` 的取用——一行兩個，另一個在註解裡、不得計入。(a)(b) 用系統的 grep；
+# 有安裝 ugrep 時，(c)(d) 把 ugrep 以 `grep` 之名放在 PATH 最前面再跑一次。
+_t375_fx=$TMP/t375_fixture.zsh
+# Each use is split with '' so that this source line is not itself a use:
+# T241a scans this file, and would count T9001-T9004 as flags never set.
+# 每個取用都以 '' 拆開，讓這一行原始碼本身不構成取用：T241a 會掃描本檔，否則會把
+# T9001–T9004 當成從未設定的旗標。
+{
+    print -r -- 'out=measure_out_linux_$(uname -m).txt'
+    print -r -- '(( ${T9001_''SKIPPED:-0} )) && (( n += 1 ))'
+    print -r -- '    # (( ${T9002_''SKIPPED:-0} )) is a comment and must not count'
+    print -r -- 'a=${T9003_''SKIPPED:-0}; b=${T9004_''SKIPPED:-0}'
+} > $_t375_fx
+_t375_want=$'T9001_SKIPPED\nT9003_SKIPPED\nT9004_SKIPPED'
+assert_eq "$(_t241_uses $_t375_fx)" "$_t375_want" \
+    "T375a T241's extraction finds both uses on one line and skips the commented one / T241 的抽取找到同一行的兩個取用，略過註解裡的那個"
+assert_eq "$(grep -cF 'measure_out_linux_$(uname -m).txt' $_t375_fx)" "1" \
+    "T375b a name holding \$( is matched as a fixed string / 含 \$( 的名稱以固定字串比對"
+_t375_ug=$(whence -p ugrep 2>/dev/null)
+if [[ -z $_t375_ug ]]; then
+    T375_SKIPPED=1
+    skipt "T375c-d the same with ugrep as grep / 以 ugrep 當 grep 再跑一次 (ugrep not installed / 未安裝 ugrep)"
+else
+    mkdir -p $TMP/t375_bin && ln -sf $_t375_ug $TMP/t375_bin/grep
+    assert_eq "$(path=($TMP/t375_bin $path); [[ $(whence -p grep) == $TMP/t375_bin/grep ]] && _t241_uses $_t375_fx)" "$_t375_want" \
+        "T375c the same extraction with ugrep as grep ($($_t375_ug --version | head -1 | cut -d' ' -f1-2)) / 以 ugrep 當 grep 抽取結果相同"
+    assert_eq "$(path=($TMP/t375_bin $path); [[ $(whence -p grep) == $TMP/t375_bin/grep ]] && grep -cF 'measure_out_linux_$(uname -m).txt' $_t375_fx)" "1" \
+        "T375d the fixed-string match with ugrep as grep / 以 ugrep 當 grep 的固定字串比對"
+fi
+
 # T229's flag is consumed HERE, not in the block above, because T229 RUNS after
 # that block: its flag is not yet set when the block executes.
 #
@@ -19805,6 +19847,7 @@ fi
 # 看不見，也會破壞 T241a 的模型——每個被設定的旗標都被消費、每個消費者都有旗標。
 (( ${T229_SKIPPED:-0} )) && (( want_skip += 1 ))
 (( ${T363_SKIPPED:-0} )) && (( want_skip += 1 ))
+(( ${T375_SKIPPED:-0} )) && (( want_skip += 1 ))
 if [[ "$skip" == "$want_skip" ]]; then
     ok "T69b there are exactly $want_skip SKIPs, each one accounted for / 恰好有 $want_skip 個 SKIP，每一個都有交代"
 else
