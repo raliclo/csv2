@@ -1025,7 +1025,7 @@ csv2 不提供的東西，以及改用什麼：
 | 不提供 | 改用什麼 |
 |---|---|
 | 欄位投影（`-cols`） | `csv2 -r --json -i f.csv \| jq -r 'select(.record) \| .fields.license'`。`select(.record)` 不是可省的：少了它，兩行 meta 會以 `null` 的形式混進你的欄位清單。或逐格 `-get`，迴圈的上界用 `csv2 -count -i f.csv`。兩條路都經過 `--json`，而 `--json` 會**拒絕**一個含非 UTF-8 位元組的檔案——那種檔案 `-get` 讀得好好的 |
-| 快速搜尋純文字 log | 用 `grep` 或 `rg`。csv2 會把每一行都當成紀錄解析，時間就花在那裡：在一份 219 MB、2,000,000 行的 log 上（M4，2026-12-09），`-contains status=500` 花 4.0 秒，`grep -F` 與 `rg -F` 各 0.04 秒，`--regex` 再多 0.8–1.3 秒。csv2 在這種檔案上擅長的是取一段行：`csv2 --build-index -i app.log` 之後，`-mid 1999900,1999910` 花 0.02 秒，`-count` 只讀 sidecar；沒有 index 時兩者各約 3.5–3.8 秒。（以前列在這裡的整格搜尋與不分大小寫，現在是 `--regex '^MIT$'` 與 `--regex '(?i)mit'`。） |
+| 快速搜尋純文字 log | 用 `grep` 或 `rg`。csv2 會把每一行都當成紀錄解析，時間就花在那裡：在一份 219 MB、2,000,000 行的 log 上（M4，2026-12-09），`-contains status=500` 花 4.0 秒，macOS 內建的 `grep -F` 0.9 秒、`rg -F` 0.03 秒，`--regex` 再多 0.8–1.3 秒。CI 每次建置都在每個平台上記錄同一組比較，Windows 上包含 Select-String（`verifications/search_speed.zsh`，見各 job 的 summary）。csv2 在這種檔案上擅長的是取一段行：`csv2 --build-index -i app.log` 之後，`-mid 1999900,1999910` 花 0.02 秒，`-count` 只讀 sidecar；沒有 index 時兩者各約 3.5–3.8 秒。（以前列在這裡的整格搜尋與不分大小寫，現在是 `--regex '^MIT$'` 與 `--regex '(?i)mit'`。） |
 | 一次「不管在哪一欄」的搜尋 | `-contains` 比對的是**每一欄**裡的子字串，因此 `-contains MIT` 也會找到 `transMITter`——見下方最後一個範例。要限定範圍請用 `--search-column license`，或 `--search-row`／`--search-cell` |
 | 跳過 `#` 註解行 | 沒有任何東西做得到，而且是刻意的：`#` 是資料，而 `#id` 是合法的欄名，跳過它就等於去猜哪些行是資料。那道拒絕會在任何**只有一個欄位**的行上指名那個 `#`，不論它在哪裡——但觸發條件是**欄數**，所以 `#comment,x` 在兩欄檔案裡是資料、rc=0。要逐行原樣讀取，請以沒有副檔名的名字讀它 |
 | 只讀標頭 | `csv2 -head 1 --json -i f.csv \| head -1 \| jq -r '.meta.header[]'`——那行 meta 帶著 `header`；沒有任何動詞只回傳欄名。輸入是 `.lines` 時根本沒有 `header` 這個鍵 |

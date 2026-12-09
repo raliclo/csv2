@@ -69,6 +69,7 @@ on:
       - "release.zsh"
       - "test/**"
       - "verifications/module_api.zsh"
+      - "verifications/search_speed.zsh"
       - ".github/workflows/release.yml"
   pull_request:
     paths:
@@ -80,6 +81,7 @@ on:
       - "release.zsh"
       - "test/**"
       - "verifications/module_api.zsh"
+      - "verifications/search_speed.zsh"
       - ".github/workflows/release.yml"
   workflow_dispatch:
     inputs:
@@ -322,6 +324,35 @@ jobs:
           LC_ALL: C.UTF-8
         run: zsh ./test/test_csv2.zsh
 
+      # A RECORD, not a gate: csv2 -contains against grep (and Select-String on
+      # Windows) on a 2,000,000-line log, into the job summary. README quotes
+      # these ratios; this keeps one per platform per build. Shared runners are
+      # noisy, so a slow run must not fail the build -- but a row whose match
+      # count differs from grep's does show as a failed step. The output goes
+      # under test/*.log (ignored): release.zsh refuses a dirty tree.
+      # **紀錄**而非關卡：在 2,000,000 行的 log 上比較 csv2 -contains 與 grep（Windows 另加
+      # Select-String），寫進 job summary。README 引用這些比例；這裡讓每個平台每次建置都留一份。
+      # 共享 runner 雜訊大，慢了不得讓建置失敗——但命中數與 grep 不同的列會讓這一步顯示失敗。輸出放在
+      # test/*.log（已 ignore）：release.zsh 拒絕不乾淨的工作樹。
+      - name: Search speed record / 搜尋速度紀錄
+        if: runner.os != 'Windows'
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -o pipefail
+          zsh ./verifications/search_speed.zsh | tee test/search_speed.log
+
+      - name: Search speed record (Windows) / 搜尋速度紀錄（Windows）
+        if: runner.os == 'Windows'
+        continue-on-error: true
+        shell: msys2 {0}
+        env:
+          LANG: C.UTF-8
+          LC_ALL: C.UTF-8
+        run: |
+          set -o pipefail
+          zsh ./verifications/search_speed.zsh | tee test/search_speed.log
+
       # Keep diagnostics even when tests fail; packaging still requires success.
       # 即使測試失敗也保留診斷；打包仍以測試成功為前提。
       - name: Test logs / 測試紀錄
@@ -329,7 +360,9 @@ jobs:
         uses: actions/upload-artifact@v6
         with:
           name: test-logs-${{ matrix.platform }}
-          path: test/test_csv2.log
+          path: |
+            test/test_csv2.log
+            test/search_speed.log
           if-no-files-found: ignore
 
       - name: Package / 打包

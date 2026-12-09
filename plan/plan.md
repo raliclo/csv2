@@ -4120,13 +4120,18 @@ and every other output path refuses bytes it cannot carry.
 regex and is slower than grep on a plain log. Both were measured on M4 the same
 day, on a 219 MB, 2,000,000-line log: `-contains` matches a fixed substring only
 (`'status=500|ERROR'` found 0), and took 4.0 s where grep (ugrep 7.8) and rg took
-0.04 s. The speed gap is the record parser and is not this phase's business. The
+0.04 s. (macOS's own `/usr/bin/grep`, BSD grep 2.6.0, took 0.9 s on the same
+file; README first quoted ugrep's 0.04 s as "`grep -F`", corrected the same
+day, and `verifications/search_speed.zsh` now records it per platform in CI.)
+The speed gap is the record parser and is not this phase's business. The
 missing regex also explains two rows of README's "When to stop using this":
 case-insensitive matching, and an exact whole-cell search, both answered there
 with a `--json | jq` pipeline.
 **為什麼。** 另一個 session 在 2026-12-09 寫的比較說 csv2 沒有正規表示式、在純文字 log 上比 grep
 慢。兩點同日在 M4 實測（219 MB、2,000,000 行的 log）：`-contains` 只比對固定子字串（`'status=500|ERROR'`
-找到 0 筆），花 4.0 秒，grep（ugrep 7.8）與 rg 各 0.04 秒。速度差在紀錄解析器，不是這個階段的事。
+找到 0 筆），花 4.0 秒，grep（ugrep 7.8）與 rg 各 0.04 秒。（macOS 內建的 `/usr/bin/grep`，BSD grep 2.6.0，在同一個檔案上
+花 0.9 秒；README 起初把 ugrep 的 0.04 秒寫成「`grep -F`」，同日更正，`verifications/search_speed.zsh` 現在在
+CI 上逐平台記錄。）速度差在紀錄解析器，不是這個階段的事。
 缺少正規表示式，也正是 README「什麼時候不該用它」那張表裡兩列的原因：不分大小寫比對，以及整格完全相等的搜尋——
 那裡都只能用 `--json | jq` 的管線回答。
 
