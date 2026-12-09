@@ -19577,6 +19577,67 @@ else
     assert_eq "$_t370_b" "124" "T370b run_with_timeout terminates a stalled probe and returns 124 / 探測停滯時中止並回傳 124"
 fi
 
+# ---------------------------------------------------------------------
+# T371 -- --regex: -contains takes a pattern (Phase 15).
+# T371 —— --regex：-contains 接受樣式（第 15 階段）。
+# ---------------------------------------------------------------------
+printf 'id,license,note\n1,MIT,plain\n2,MIT-0,"two\nlines"\n3,NON-MIT,x\n4,Apache-2.0,mit lower\n' > "$TMP/t371.csv"
+assert_eq "$("$CSV2" -contains 'MIT-0|Apache' --regex -i "$TMP/t371.csv")" \
+    $'2:2\tlicense\tMIT-0\n4:2\tlicense\tApache-2.0' \
+    "T371a alternation finds both alternatives / 交替同時找到兩邊"
+assert_eq "$("$CSV2" -contains '(?i)^mit' --regex -i "$TMP/t371.csv")" \
+    $'1:2\tlicense\tMIT\n2:2\tlicense\tMIT-0\n4:3\tnote\tmit lower' \
+    "T371b (?i) is case-insensitive / (?i) 不分大小寫"
+assert_eq "$("$CSV2" -contains '^MIT$' --regex -i "$TMP/t371.csv")" \
+    $'1:2\tlicense\tMIT' \
+    "T371c ^MIT\$ is the exact whole-cell search / ^MIT\$ 是整格完全相等的搜尋"
+assert_eq "$("$CSV2" -contains 'MIT|Apache' -i "$TMP/t371.csv")" "" \
+    "T371d without --regex the same text is a literal substring and finds nothing / 不加 --regex，同一段文字是字面子字串，什麼也找不到"
+# ^ and $ bound the CELL: `lines` starts a line inside cell 2:3, not the cell.
+# ^ 與 $ 是儲存格的邊界：`lines` 是 2:3 儲存格內某一行的開頭，不是那一格的開頭。
+assert_eq "$("$CSV2" -contains '^lines$' --regex -i "$TMP/t371.csv")$("$CSV2" -contains '^two' --regex -i "$TMP/t371.csv")" \
+    $'2:3\tnote\ttwo\\nlines' \
+    "T371e ^ and \$ are the cell's ends, not lines inside a quoted cell / ^ 與 \$ 是儲存格的兩端，不是引號儲存格內的行"
+assert_eq "$("$CSV2" -contains '(?i)mit' --regex --search-column license -i "$TMP/t371.csv" | wc -l | tr -d ' ')" "3" \
+    "T371f --search-column scopes a regex search / --search-column 限定正規表示式搜尋"
+assert_eq "$("$CSV2" -contains '^Apache' --regex --filter -i "$TMP/t371.csv")" "4,Apache-2.0,mit lower" \
+    "T371g --filter emits the matching record / --filter 輸出命中的紀錄"
+assert_eq "$("$CSV2" -contains '^MIT$' --regex -A 1 -i "$TMP/t371.csv")" $'1,MIT,plain\n2,MIT-0,"two\nlines"' \
+    "T371h -A context works with --regex / -A 前後文與 --regex 併用"
+assert_contains "$("$CSV2" -contains '^MIT$' --regex --json -i "$TMP/t371.csv")" '{"meta":{"records":4,"matched":1}}' \
+    "T371i --json reports the regex hit count / --json 回報正規表示式的命中數"
+# An invalid pattern fails before input is read: the input does not exist.
+# 不合法的樣式在讀取輸入之前就失敗：輸入檔根本不存在。
+_t371_bad=$("$CSV2" -contains '([' --regex -i "$TMP/t371_missing.csv" 2>&1)
+if [[ $? -ne 0 && $_t371_bad == *"not a valid regular expression"* && $_t371_bad != *"cannot open"* ]]; then
+    ok "T371j an invalid pattern is a usage error before any input is read / 不合法的樣式在讀取任何輸入之前就是用法錯誤"
+else
+    bad "T371j $(print -r -- $_t371_bad | head -1) / 訊息如上"
+fi
+printf 'a,b\n1,x\xffy\n' > "$TMP/t371_bad.csv"
+_t371_nu=$("$CSV2" -contains x --regex -i "$TMP/t371_bad.csv" 2>&1)
+if [[ $? -ne 0 && $_t371_nu == *"record 1, field 2"* && $_t371_nu == *"not UTF-8"* ]]; then
+    ok "T371k a non-UTF-8 cell is refused, naming record and field / 非 UTF-8 的儲存格被拒絕，並指名紀錄與欄位"
+else
+    bad "T371k $(print -r -- $_t371_nu | head -1) / 訊息如上"
+fi
+assert_fails "T371l --regex without -contains is refused / 沒有 -contains 的 --regex 被拒絕" -- \
+    "$CSV2" -r --regex -i "$TMP/t371.csv"
+assert_fails "T371m --regex with --normalize is refused / --regex 與 --normalize 併用被拒絕" -- \
+    "$CSV2" -contains a --regex --normalize -i "$TMP/t371.csv"
+# Parallel against single-threaded, byte for byte, on an indexed .csv above a
+# lowered threshold, with a pattern hitting records in several chunks.
+# 平行與單執行緒逐位元組比對：有 index 的 .csv、調低門檻、樣式命中分散在多個區塊的紀錄。
+{ print 'id,tag'; for i in {1..6000}; do print "$i,t$(( i % 7 ))-$(( i % 13 ))"; done } > "$TMP/t371_par.csv"
+"$CSV2" --build-index -i "$TMP/t371_par.csv" > /dev/null
+_t371_p=$(CSV2_PARALLEL_MIN_BYTES=1 CSV2_PARALLEL_CHUNK_BYTES=4096 "$CSV2" -contains '^t(3|5)-1[02]$' --regex -debug -i "$TMP/t371_par.csv" 2>"$TMP/t371_par.err")
+_t371_s=$(CSV2_PARALLEL_MIN_BYTES=999999999 "$CSV2" -contains '^t(3|5)-1[02]$' --regex -i "$TMP/t371_par.csv")
+if [[ -n $_t371_p && $_t371_p == "$_t371_s" ]] && grep -q 'parallel:.*chunks' "$TMP/t371_par.err"; then
+    ok "T371n the parallel path gives the single-threaded output byte for byte / 平行路徑的輸出與單執行緒逐位元組相同"
+else
+    bad "T371n parallel and single-threaded differ, or the parallel path did not run / 平行與單執行緒不同，或平行路徑沒有執行"
+fi
+
 # T229's flag is consumed HERE, not in the block above, because T229 RUNS after
 # that block: its flag is not yet set when the block executes.
 #

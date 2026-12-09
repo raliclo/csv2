@@ -249,6 +249,7 @@ $ csv2 -contains busybox --json -i test/fixtures/TARGET_PACKAGES.csv
 --filter           搭配 -contains 時輸出命中的紀錄
 --include-headers  搜尋標頭列
 --normalize       **兩邊**都以 NFC 比對；可能讓命中變少，見下
+--regex            S 是正規表示式，在每一格內比對
 -A N -B N -C N     命中前後的紀錄上下文
 -head N -tail N    前 N 筆／後 N 筆紀錄；N 至少要是 1
 -mid a,b           包含兩端的紀錄範圍；任一端可省略
@@ -291,7 +292,7 @@ $ csv2 -contains busybox --json -i test/fixtures/TARGET_PACKAGES.csv
 這些範圍選項**彼此**互斥，且必須搭配 `-contains`；它們**各自**都能與 `--filter`、`-A`／`-B`／`-C`、`-rownum` 與 `--json` 配對——但那四個**彼此之間**
 並非都相容：`-rownum --json` 會被拒絕，而 `-rownum` 用在定位報告上會被接受並忽略。在 `.csv2` 上，欄名必須來自**英文**那一列標頭。
 
-`--filter`、`-A`／`-B`／`-C` 與 `--normalize` 同樣需要 `-contains`，少了它們會這樣說。
+`--filter`、`-A`／`-B`／`-C`、`--normalize` 與 `--regex` 同樣需要 `-contains`，少了它們會這樣說。
 **一次沒有命中的搜尋仍然以 0 結束**，因此 `if csv2 -contains X …; then` 在每一個檔案上都成立
 ——那與 `grep` 的行為不同。
 
@@ -314,6 +315,22 @@ $ csv2 -contains busybox --json -i test/fixtures/TARGET_PACKAGES.csv
 `--normalize` 會在比對之前把**搜尋字串與儲存的文字兩邊**都正規化成 NFC，而它可能讓一個命中
 **消失**：在一個存著 `Jos` 後接結合用尖音符的檔案裡，`-contains Jos` 命中原始位元組，而在 NFC 之後
 不命中——因為把那個重音組合起來之後，`s` 被換成了 `ś`。它從不改變被儲存的東西。
+
+**`--regex` 讓 `S` 成為正規表示式**（ICU 語法，依 `NSRegularExpression` 的讀法，每個平台相同）。樣式在
+一格裡任何位置比對成功，那一格就命中；`^` 與 `$` 是那一格自己的兩端，不是引號儲存格裡的各行。子字串做不到的
+兩種搜尋因此有了：
+
+```sh
+csv2 -contains '^MIT$' --regex --search-column license -i f.csv   # 整格就是 MIT
+csv2 -contains '(?i)mit' --regex -i f.csv                          # 不分大小寫
+csv2 -contains 'status=500|ERROR' --regex -i app.log                # 兩者之一
+```
+
+`-contains` 的其他一切不變：報告、`--filter`、`-A`／`-B`／`-C`、`--search-*` 範圍、`--json` 與平行路徑。
+不加 `--regex` 時同一段文字是字面子字串，所以 `-contains 'a|b'` 找的就是那三個字元。不合法的樣式在讀取任何
+輸入之前就是用法錯誤。不是 UTF-8 的儲存格會被拒絕，並指名它的紀錄與欄位：樣式比對的是文字，以 U+FFFD 解碼
+等於拿檔案裡不存在的位元組決定命中；請不加 `--regex` 搜尋，或用 `-get` 讀它。`--regex` 搭配 `--normalize`
+會被拒絕：NFC 會把樣式本身當成文字改寫，請把樣式寫成兩種形式都能比對。
 欄名不可包含 `:`，因為該字元保留給 `r:c` 定址語法。`:hash`、`:hmac:` 與 `:enc:`
 後綴是 csv2 保留的保護標記，不是使用者定義的欄名。
 
@@ -1008,8 +1025,7 @@ csv2 不提供的東西，以及改用什麼：
 | 不提供 | 改用什麼 |
 |---|---|
 | 欄位投影（`-cols`） | `csv2 -r --json -i f.csv \| jq -r 'select(.record) \| .fields.license'`。`select(.record)` 不是可省的：少了它，兩行 meta 會以 `null` 的形式混進你的欄位清單。或逐格 `-get`，迴圈的上界用 `csv2 -count -i f.csv`。兩條路都經過 `--json`，而 `--json` 會**拒絕**一個含非 UTF-8 位元組的檔案——那種檔案 `-get` 讀得好好的 |
-| 精確的「整格」搜尋 | `-contains` 是**子字串**比對，因此 `-contains MIT --search-column license` 也會找到 `MIT-0` 與 `NON-MIT`——限定欄位**不會**讓比對變成精確。`-update-where` **是**精確的（它的訊息是「no data cell equals」），所以兩種語意都存在，而只有其中一種能拿來搜尋。要精確計數：`csv2 -r --json -i f.csv \| jq -r 'select(.record) \| select(.fields.license == "MIT") \| .record' \| wc -l` |
-| 不分大小寫比對 | 沒有任何東西做得到——`-contains mit` 找不到 `MIT`，**而且以 0 結束、什麼都不印**，那與「沒有這筆資料」無法區分。請自己折疊大小寫：`csv2 -r --json -i f.csv \| jq -r 'select(.record) as $r \| $r.fields\|to_entries[] \| select(.value\|ascii_downcase\|contains("mit")) \| "\\($r.record)\\t\\(.key)\\t\\(.value)"'` |
+| 快速搜尋純文字 log | 用 `grep` 或 `rg`。csv2 會把每一行都當成紀錄解析，時間就花在那裡：在一份 219 MB、2,000,000 行的 log 上（M4，2026-12-09），`-contains status=500` 花 4.0 秒，`grep -F` 與 `rg -F` 各 0.04 秒，`--regex` 再多 0.8–1.3 秒。csv2 在這種檔案上擅長的是取一段行：`csv2 --build-index -i app.log` 之後，`-mid 1999900,1999910` 花 0.02 秒，`-count` 只讀 sidecar；沒有 index 時兩者各約 3.5–3.8 秒。（以前列在這裡的整格搜尋與不分大小寫，現在是 `--regex '^MIT$'` 與 `--regex '(?i)mit'`。） |
 | 一次「不管在哪一欄」的搜尋 | `-contains` 比對的是**每一欄**裡的子字串，因此 `-contains MIT` 也會找到 `transMITter`——見下方最後一個範例。要限定範圍請用 `--search-column license`，或 `--search-row`／`--search-cell` |
 | 跳過 `#` 註解行 | 沒有任何東西做得到，而且是刻意的：`#` 是資料，而 `#id` 是合法的欄名，跳過它就等於去猜哪些行是資料。那道拒絕會在任何**只有一個欄位**的行上指名那個 `#`，不論它在哪裡——但觸發條件是**欄數**，所以 `#comment,x` 在兩欄檔案裡是資料、rc=0。要逐行原樣讀取，請以沒有副檔名的名字讀它 |
 | 只讀標頭 | `csv2 -head 1 --json -i f.csv \| head -1 \| jq -r '.meta.header[]'`——那行 meta 帶著 `header`；沒有任何動詞只回傳欄名。輸入是 `.lines` 時根本沒有 `header` 這個鍵 |

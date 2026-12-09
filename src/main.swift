@@ -47,6 +47,9 @@ struct Options {
     var filter = false
     var includeHeaders = false
     var normalize = false
+    /// `-contains S` is a pattern, not a substring. Phase 15.
+    /// `-contains S` 是樣式而不是子字串。第 15 階段。
+    var regex = false
 
     var after = 0
     /// Whether a context flag was GIVEN, regardless of its value. The output
@@ -307,6 +310,7 @@ let KNOWN_FLAGS: Set<String> = [
     "mid",
     "no-index",
     "normalize",
+    "regex",
     "o",
     "physical",
     "pretty",
@@ -588,6 +592,7 @@ func parseArgs(_ argv: [String]) throws -> Options {
         case "filter": o.filter = true
         case "include-headers": o.includeHeaders = true
         case "normalize": o.normalize = true
+        case "regex": o.regex = true
         // `contextGiven` rather than `after > 0 || before > 0`: the output SHAPE
         // must not depend on the NUMBER. Otherwise a script writing `-A "$N"`
         // gets a TAB-separated report when N is 0 and CSV records otherwise,
@@ -2002,6 +2007,27 @@ func validate(_ o: inout Options) throws {
     if o.searchScope != nil && o.contains == nil {
         throw usageError("a search scope needs -contains", "搜尋範圍需要搭配 -contains")
     }
+    // --regex changes how -contains tests a cell and nothing else reads it,
+    // so without -contains it is refused like --normalize. Phase 15.
+    // --regex 改變的是 -contains 怎麼判斷一格，沒有別的東西會讀它，因此沒有 -contains 時與
+    // --normalize 一樣被拒絕。第 15 階段。
+    if o.regex && o.contains == nil {
+        throw usageError("--regex makes -contains take a pattern, so it needs -contains",
+                         "--regex 讓 -contains 接受樣式，因此需要搭配 -contains")
+    }
+    // Normalising a PATTERN would rewrite its escapes and classes as text, and
+    // normalising only the cell would make the pattern's own spelling the
+    // form that silently fails to match. Write the pattern to cover both.
+    // 正規化**樣式**會把它的跳脫與字元類別當文字改寫；只正規化儲存格，則會讓樣式自己的寫法變成那個
+    // 「靜默比對不到」的形式。請把樣式寫成兩種形式都涵蓋。
+    if o.regex && o.normalize {
+        throw usageError("--regex cannot be combined with --normalize: NFC would rewrite the pattern as if it were text. Write the pattern so it matches both forms",
+                         "--regex 不可與 --normalize 併用：NFC 會把樣式當成文字改寫。請把樣式寫成兩種形式都能比對")
+    }
+    // Compiled here, before any input is opened: a bad pattern is a usage
+    // error, not something found half-way through a file.
+    // 在開啟任何輸入之前就編譯：不合法的樣式是用法錯誤，不是讀到一半才發現的事。
+    if o.regex, let s = o.contains { _ = try CellMatcher.compile(s) }
     if o.searchScopeFlags > 1 {
         throw usageError("search scope options are mutually exclusive; use only one of --search-cell, --search-row or --search-column",
                          "搜尋範圍選項互斥；請只使用 --search-cell、--search-row 或 --search-column 其中一個")
@@ -2778,6 +2804,8 @@ func printHelp() {
       --filter           with -contains, emit the matching records instead
       --include-headers  search the header rows too (reported as record 0)
       --normalize        compare in NFC; storage is never normalised
+      --regex            with -contains, S is a regular expression (ICU syntax),
+                         matched within each cell; ^ and $ are the cell's ends
       -A N  -B N  -C N   context in RECORDS, not lines; blocks separated by --
       -head N  -tail N   first / last N RECORDS
       -mid a,b           records a through b inclusive; a, or ,b, are open ended

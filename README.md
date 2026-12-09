@@ -310,6 +310,7 @@ Available reading options:
 --filter           emit matching records instead of a locating report
 --include-headers  include header rows in searches
 --normalize       compare BOTH sides in NFC; can remove matches, see below
+--regex            S is a regular expression, matched within each cell
 -A N -B N -C N     record context around matches
 -head N -tail N    first or last N records; N must be at least 1
 -mid a,b           inclusive record range; either end may be omitted
@@ -368,7 +369,7 @@ compatible with EACH other: `-rownum --json` is refused, and `-rownum` on a
 locating report is accepted and ignored. On a `.csv2` a column name
 must come from the ENGLISH header row.
 
-`--filter`, `-A`/`-B`/`-C` and `--normalize` also require `-contains`, and say
+`--filter`, `-A`/`-B`/`-C`, `--normalize` and `--regex` also require `-contains`, and say
 so when they are given without it. **A search that matches nothing still exits
 0**, so `if csv2 -contains X …; then` is true on every file — which is not how
 `grep` behaves.
@@ -400,7 +401,30 @@ merge into one and get no separator.
 comparing, and it can make a match DISAPPEAR: in a file holding `Jos` followed
 by a combining acute, `-contains Jos` matches the raw bytes and does not match
 after NFC, because composing the accent replaces the `s` with `ś`. It never
-changes what is stored. Column names cannot contain `:` because
+changes what is stored.
+
+**`--regex` makes `S` a regular expression** (ICU syntax, as
+`NSRegularExpression` reads it, on every platform). A cell is a hit when the
+pattern matches anywhere in it, and `^` and `$` are the cell's own ends, not
+the lines inside a quoted cell. That gives the two searches a substring cannot:
+
+```sh
+csv2 -contains '^MIT$' --regex --search-column license -i f.csv   # the whole cell is MIT
+csv2 -contains '(?i)mit' --regex -i f.csv                          # any case
+csv2 -contains 'status=500|ERROR' --regex -i app.log                # either one
+```
+
+Everything else about `-contains` is unchanged: the report, `--filter`,
+`-A`/`-B`/`-C`, the `--search-*` scopes, `--json` and the parallel path. Without
+`--regex` the same text is a literal substring, so `-contains 'a|b'` looks for
+those three characters. An invalid pattern is a usage error before any input
+is read. A cell that is not UTF-8 is refused, naming its record and field,
+because a pattern matches text and decoding the cell with U+FFFD would decide a
+hit on bytes that are not in the file; search it without `--regex`, or read it
+with `-get`. `--regex` with `--normalize` is refused: NFC would rewrite the
+pattern itself as if it were text, so write the pattern to match both forms.
+
+Column names cannot contain `:` because
 that character is reserved by the `r:c` address syntax. The `:hash`, `:hmac:`,
 and `:enc:` suffixes are reserved csv2 protection markers, not user-defined
 column names.
@@ -1274,8 +1298,7 @@ What csv2 does not offer, and what to do instead:
 | Not offered | What to do instead |
 |---|---|
 | column projection (`-cols`) | `csv2 -r --json -i f.csv \| jq -r 'select(.record) \| .fields.license'`. The `select(.record)` is not optional: without it the two meta lines arrive as `null`s in your column. Or `-get` per cell, with `csv2 -count -i f.csv` for the loop's upper bound. Both go through `--json`, which REFUSES a file holding non-UTF-8 bytes that `-get` reads fine |
-| an exact whole-cell search | `-contains` is a SUBSTRING match, so `-contains MIT --search-column license` also finds `MIT-0` and `NON-MIT` — scoping the column does not make the match exact. `-update-where` IS exact ("no data cell equals"), so both semantics exist and only one of them searches. For an exact count: `csv2 -r --json -i f.csv \| jq -r 'select(.record) \| select(.fields.license == "MIT") \| .record' \| wc -l` |
-| case-insensitive matching | nothing does — `-contains mit` finds no `MIT`, **and prints nothing at exit 0**, which is indistinguishable from "no such data". Fold the case yourself: `csv2 -r --json -i f.csv \| jq -r 'select(.record) as $r \| $r.fields\|to_entries[] \| select(.value\|ascii_downcase\|contains("mit")) \| "\\($r.record)\\t\\(.key)\\t\\(.value)"'` |
+| a fast search of a plain-text log | `grep` or `rg`. csv2 parses every line as a record, and that is what its time goes to: on a 219 MB, 2,000,000-line log (M4, 2026-12-09) `-contains status=500` took 4.0 s where `grep -F` and `rg -F` took 0.04 s, and `--regex` added 0.8–1.3 s. What csv2 does well on such a file is a line range: after `csv2 --build-index -i app.log`, `-mid 1999900,1999910` took 0.02 s and `-count` read only the sidecar, where each took about 3.5–3.8 s without one. (Whole-cell and case-insensitive searches, once listed here, are `--regex '^MIT$'` and `--regex '(?i)mit'`.) |
 | a search that ignores which column it is in | `-contains` matches a substring in EVERY column, so `-contains MIT` also finds `transMITter` — see the last example below. Use `--search-column license` to scope it, or `--search-row`/`--search-cell` |
 | skipping `#` comment lines | nothing does, and deliberately: a `#` is data and `#id` is a legal column name, so skipping one would mean guessing which lines are data. The refusal names the `#` on any ONE-FIELD line, wherever it is — but the trigger is the field count, so `#comment,x` in a two-column file is data at exit 0. Read the file under a suffix-less name to get every line verbatim |
 | a header-only read | `csv2 -head 1 --json -i f.csv \| head -1 \| jq -r '.meta.header[]'` — the meta line carries `header`; no verb returns the names alone. On a `.lines` input there is no `header` key at all |

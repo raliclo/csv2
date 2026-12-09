@@ -4114,6 +4114,83 @@ and every other output path refuses bytes it cannot carry.
 - [x] a value after `--` is logged as `<value>` (T366p, TQ)
 - [x] `-md` refuses non-UTF-8 bytes (T164d, TP)
 
+## Phase 15: `--regex`, a regular expression for `-contains` / 第 15 階段：`--regex`，讓 `-contains` 接受正規表示式
+
+**Why.** A comparison written by another session (2026-12-09) said csv2 has no
+regex and is slower than grep on a plain log. Both were measured on M4 the same
+day, on a 219 MB, 2,000,000-line log: `-contains` matches a fixed substring only
+(`'status=500|ERROR'` found 0), and took 4.0 s where grep (ugrep 7.8) and rg took
+0.04 s. The speed gap is the record parser and is not this phase's business. The
+missing regex also explains two rows of README's "When to stop using this":
+case-insensitive matching, and an exact whole-cell search, both answered there
+with a `--json | jq` pipeline.
+**為什麼。** 另一個 session 在 2026-12-09 寫的比較說 csv2 沒有正規表示式、在純文字 log 上比 grep
+慢。兩點同日在 M4 實測（219 MB、2,000,000 行的 log）：`-contains` 只比對固定子字串（`'status=500|ERROR'`
+找到 0 筆），花 4.0 秒，grep（ugrep 7.8）與 rg 各 0.04 秒。速度差在紀錄解析器，不是這個階段的事。
+缺少正規表示式，也正是 README「什麼時候不該用它」那張表裡兩列的原因：不分大小寫比對，以及整格完全相等的搜尋——
+那裡都只能用 `--json | jq` 的管線回答。
+
+**Design.**
+- `--regex` is a MODIFIER of `-contains`: S becomes a pattern. Everything that
+  scopes or shapes a search -- `--search-cell/-row/-column`, `--filter`,
+  `-A/-B/-C`, `--include-headers`, `--json`, `--physical`, `--a1` -- keeps
+  working, because the only thing that changes is the per-cell test.
+- Unanchored, per CELL: a cell is a hit when the pattern matches anywhere in it.
+  `^` and `$` are the cell's start and end (not line ends inside a quoted
+  cell), so `^MIT$` is the exact whole-cell search and `(?i)mit` the
+  case-insensitive one.
+- Engine: `NSRegularExpression` (ICU syntax), in every platform's Foundation.
+  Measured on the same log, one cell per line, three patterns (`status=500`,
+  `status=500|ERROR worker-7 `, `(?i)error worker-7 `): NSRegularExpression
+  1.0 / 1.4 / 1.6 s, Swift `Regex` 4.3 / 12.4 / 10.4 s, identical hit counts.
+- A cell that is not UTF-8 is REFUSED, naming record and field: a pattern is
+  matched against text, and decoding with U+FFFD would decide a hit on bytes
+  that are not there. Same reasoning as `--json` and `-md`.
+- An invalid pattern is a usage error before any input is read.
+- The parallel path is kept: each worker compiles its own copy, since
+  `Regex`/`NSRegularExpression` are not shared across threads here.
+
+**設計。**
+- `--regex` 是 `-contains` 的**修飾旗標**：S 變成樣式。所有限定或塑造搜尋的東西——`--search-cell/-row/-column`、
+  `--filter`、`-A/-B/-C`、`--include-headers`、`--json`、`--physical`、`--a1`——照常運作，因為改變的只有
+  「每一格怎麼判斷」。
+- 不錨定、以**儲存格**為單位：樣式在一格裡任何位置比對成功，那一格就命中。`^` 與 `$` 是那一格的開頭與結尾
+  （不是引號儲存格裡的換行），所以 `^MIT$` 就是整格完全相等的搜尋，`(?i)mit` 就是不分大小寫。
+- 引擎：`NSRegularExpression`（ICU 語法），每個平台的 Foundation 都有。在同一份 log 上、一行一格、三個樣式實測：
+  NSRegularExpression 1.0／1.4／1.6 秒，Swift `Regex` 4.3／12.4／10.4 秒，命中數相同。
+- 不是 UTF-8 的儲存格會被**拒絕**，並指名紀錄與欄位：樣式比對的是文字，用 U+FFFD 解碼等於拿不存在的位元組決定命中。
+  理由與 `--json`、`-md` 相同。
+- 樣式不合法是用法錯誤，在讀任何輸入之前。
+- 保留平行路徑：每個 worker 自己編譯一份。
+
+**Rejected / 否決：**
+- A separate verb (`-matches`). Every rule written for `-contains` -- scopes,
+  context, `--filter`, the report shape, the parallel declines -- would need a
+  second copy, and the two would drift.
+  另開一個動詞（`-matches`）：每一條為 `-contains` 寫的規則都得有第二份，而兩份會分岔。
+- Swift `Regex`: 3-8x slower on the measurement above.
+  Swift `Regex`：在上面的量測中慢 3 到 8 倍。
+- POSIX `regcomp`/`regexec`: absent from Windows' C runtime, and BRE/ERE differ
+  between glibc, musl and macOS, so one pattern would mean different things on
+  different nodes.
+  POSIX `regcomp`／`regexec`：Windows 的 C runtime 沒有，而 glibc、musl、macOS 的 BRE／ERE 不盡相同，
+  同一個樣式在不同節點上會有不同意思。
+- `--normalize` with `--regex`: refused. NFC-normalising a PATTERN is not
+  meaningful (it would rewrite escapes and classes as text), and normalising
+  only the cell would make the pattern's own spelling the one that silently
+  fails to match. Write the pattern to cover both forms.
+  `--normalize` 搭配 `--regex`：拒絕。對樣式做 NFC 正規化沒有意義（它會把跳脫與字元類別當文字改寫），
+  只正規化儲存格則會讓樣式自己的寫法變成那個「靜默比對不到」的一方。請把樣式寫成兩種形式都涵蓋。
+
+- [x] `--regex` finds what the fixed substring cannot: alternation, `(?i)`, `^…$` (T371a–c)
+- [x] without `--regex`, the same pattern is still a literal substring (T371d)
+- [x] `^` and `$` are the cell's bounds, not lines inside a quoted cell (T371e)
+- [x] scopes, `--filter`, `-A`, `--json` work unchanged (T371f–i)
+- [x] an invalid pattern is a usage error and reads no input (T371j)
+- [x] a non-UTF-8 cell is refused, naming record and field (T371k)
+- [x] `--regex` without `-contains`, and with `--normalize`, are refused (T371l–m)
+- [x] the parallel path gives the single-threaded output byte for byte (T371n)
+
 ## 待決問題
 
 1. ~~submodule 掛在哪裡~~ —— 已定：`sos/csv2`。

@@ -505,11 +505,15 @@ func runParallelSearch(_ o: Options) throws {
     if o.includeHeaders {
         let e: RecordEmitter = o.json ? JSONEmitter(sink: outSink, reportMode: true)
                                       : ReportEmitter(sink: outSink, needle: needle)
+        let headerMatcher = try CellMatcher(o)
         for (row, h) in headers.enumerated() {
             var hits: [Int] = []
+            var hr = h
+            hr.headerRow = row
             for (i, f) in h.fields.enumerated() {
-                let hay = o.normalize ? normalizedBytes(f.value) : f.value
-                if bytesContain(hay, needle) { hits.append(i) }
+                if try headerMatcher.matches(f.value, at: cellLabel(hr, field: i, headerRows: headers.count)) {
+                    hits.append(i)
+                }
             }
             if !hits.isEmpty {
                 var hh = h
@@ -562,6 +566,8 @@ func runParallelSearch(_ o: Options) throws {
         let headerRows = plan.headerRows
         let jsonOutput = o.json
         let normalize = o.normalize
+        let pattern = o.contains ?? ""
+        let isRegex = o.regex
 
         DispatchQueue.concurrentPerform(iterations: batchCount) { k in
             let span = spans[batchStart + k]
@@ -578,6 +584,10 @@ func runParallelSearch(_ o: Options) throws {
                 defer { try? h.close() }
                 h.seek(toFileOffset: span.start)
 
+                // One per worker: NSRegularExpression is not shared across
+                // threads here. Phase 15.
+                // 每個 worker 一份：這裡不跨執行緒共用 NSRegularExpression。第 15 階段。
+                let matcher = try CellMatcher(pattern: pattern, regex: isRegex, normalize: normalize)
                 let memory = ByteSink(memory: ())
                 let emitter: RecordEmitter = jsonOutput
                     ? JSONEmitter(sink: memory, reportMode: true)
@@ -599,8 +609,9 @@ func runParallelSearch(_ o: Options) throws {
                                             what: "record \(r.number) (line \(r.line))")
                         var hits: [Int] = []
                         for (n, f) in r.fields.enumerated() {
-                            let hay = normalize ? normalizedBytes(f.value) : f.value
-                            if bytesContain(hay, needle) { hits.append(n) }
+                            if try matcher.matches(f.value, at: cellLabel(r, field: n, headerRows: headerRows)) {
+                                hits.append(n)
+                            }
                         }
                         if !hits.isEmpty {
                             hitCount += 1

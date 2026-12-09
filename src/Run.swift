@@ -1207,6 +1207,7 @@ func runSelect(_ o: Options) throws {
     let needle: [UInt8] = o.contains.map {
         o.normalize ? normalizedBytes([UInt8]($0.utf8)) : [UInt8]($0.utf8)
     } ?? []
+    let matcher: CellMatcher? = o.contains != nil ? try CellMatcher(o) : nil
 
     var emitter: RecordEmitter
     if let (_, col) = o.getCell {
@@ -1261,8 +1262,8 @@ func runSelect(_ o: Options) throws {
         }
     }
 
-    func matchesIn(_ r: Record) -> [Int] {
-        guard searching else { return [] }
+    func matchesIn(_ r: Record) throws -> [Int] {
+        guard searching, let matcher else { return [] }
         var hits: [Int] = []
         for (i, f) in r.fields.enumerated() {
             switch o.searchScope {
@@ -1277,8 +1278,9 @@ func runSelect(_ o: Options) throws {
             case nil:
                 break
             }
-            let hay = o.normalize ? normalizedBytes(f.value) : f.value
-            if bytesContain(hay, needle) { hits.append(i) }
+            if try matcher.matches(f.value, at: cellLabel(r, field: i, headerRows: headers.count)) {
+                hits.append(i)
+            }
         }
         return hits
     }
@@ -1359,7 +1361,7 @@ func runSelect(_ o: Options) throws {
         try emitter.begin(ctx!)
         if searching && o.includeHeaders {
             for (i, h) in headers.enumerated() {
-                let hits = matchesIn(h)
+                let hits = try matchesIn(h)
                 if !hits.isEmpty {
                     var hh = h
                     hh.number = 0
@@ -1396,7 +1398,7 @@ func runSelect(_ o: Options) throws {
 
     func processRecord(_ r: Record) throws {
         if searching {
-            let hits = matchesIn(r)
+            let hits = try matchesIn(r)
             if !hits.isEmpty {
                 matchedCount += 1
                 if o.before > 0 {

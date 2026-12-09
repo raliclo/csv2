@@ -32,6 +32,80 @@ func bytesContain(_ haystack: [UInt8], _ needle: [UInt8]) -> Bool {
     return false
 }
 
+/// The per-cell test of `-contains`: a fixed substring, or with `--regex` a
+/// pattern. Built once per thread -- the parallel workers each make their own,
+/// because NSRegularExpression is not shared across threads here. Phase 15.
+/// `-contains` 對每一格的判斷：固定子字串，或在 `--regex` 下是一個樣式。每個執行緒各建一份——
+/// 平行搜尋的 worker 各自建立，因為這裡不跨執行緒共用 NSRegularExpression。第 15 階段。
+final class CellMatcher {
+    private let needle: [UInt8]
+    private let regex: NSRegularExpression?
+    private let normalize: Bool
+
+    /// Plain values, not Options, so a parallel worker can capture them.
+    /// 用單純的值而不是 Options，讓平行 worker 可以捕捉它們。
+    init(pattern s: String, regex isRegex: Bool, normalize: Bool) throws {
+        self.normalize = normalize
+        if isRegex {
+            regex = try CellMatcher.compile(s)
+            needle = []
+        } else {
+            regex = nil
+            needle = normalize ? normalizedBytes([UInt8](s.utf8)) : [UInt8](s.utf8)
+        }
+    }
+
+    convenience init(_ o: Options) throws {
+        try self.init(pattern: o.contains ?? "", regex: o.regex, normalize: o.normalize)
+    }
+
+    /// Default options on purpose: without `.anchorsMatchLines`, `^` and `$`
+    /// are the CELL's bounds even when a quoted cell holds newlines, so `^x$`
+    /// means "the whole cell is x".
+    /// 刻意用預設選項：沒有 `.anchorsMatchLines` 時，即使引號儲存格裡有換行，`^` 與 `$` 也是**儲存格**的
+    /// 開頭與結尾，所以 `^x$` 的意思是「整格就是 x」。
+    static func compile(_ pattern: String) throws -> NSRegularExpression {
+        do {
+            return try NSRegularExpression(pattern: pattern)
+        } catch {
+            throw usageError(
+                "--regex: \(lineEscape(pattern)) is not a valid regular expression (ICU syntax, as NSRegularExpression reads it)",
+                "--regex：\(lineEscape(pattern)) 不是合法的正規表示式（ICU 語法，依 NSRegularExpression 的讀法）")
+        }
+    }
+
+    /// `at` names the cell for the refusal of a non-UTF-8 value; it is built
+    /// only on that path.
+    /// `at` 只在拒絕非 UTF-8 值時用來指名那一格；只有在那條路徑上才會組出來。
+    func matches(_ value: [UInt8], at: @autoclosure () -> (en: String, zh: String)) throws -> Bool {
+        guard let regex else {
+            return bytesContain(normalize ? normalizedBytes(value) : value, needle)
+        }
+        guard let text = String(bytes: value, encoding: .utf8) else {
+            let where_ = at()
+            throw fault(
+                "\(where_.en): --regex matches text, and this cell is not UTF-8; decoding it with U+FFFD would decide a hit on bytes that are not in the file. Search it without --regex, or read it with -get",
+                "\(where_.zh)：--regex 比對的是文字，而這一格不是 UTF-8；以 U+FFFD 解碼，等於拿檔案裡不存在的位元組決定命中。請不加 --regex 搜尋，或用 -get 讀它")
+        }
+        // utf16.count, not `as NSString`: that bridge does not exist in
+        // swift-corelibs-foundation on Linux and Windows.
+        // 用 utf16.count 而不是 `as NSString`：Linux 與 Windows 的 swift-corelibs-foundation 沒有那個橋接。
+        return regex.firstMatch(in: text, options: [],
+                                range: NSRange(location: 0, length: text.utf16.count)) != nil
+    }
+}
+
+/// How a refusal names one cell: `record N, field F`, or for a header row
+/// `header row 0a, field F` -- the same labels the report prints.
+/// 拒絕訊息怎麼指名一格：`第 N 筆第 F 欄`，標頭列則是 `標頭第 0a 列第 F 欄`——與報告印出的標籤相同。
+func cellLabel(_ r: Record, field i: Int, headerRows: Int) -> (en: String, zh: String) {
+    if let hr = r.headerRow {
+        let row = headerRows > 1 ? "0\(hr == 0 ? "a" : "b")" : "0"
+        return ("header row \(row), field \(i + 1)", "標頭第 \(row) 列第 \(i + 1) 欄")
+    }
+    return ("record \(r.number), field \(i + 1)", "第 \(r.number) 筆第 \(i + 1) 欄")
+}
+
 /// Normalisation NEVER touches what is stored -- that would change bytes and
 /// break the byte-identical round-trip, which is the first and most valuable
 /// test. It applies to comparison only, and only when asked for, because
