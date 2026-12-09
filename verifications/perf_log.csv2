@@ -21,3 +21,10 @@ perf-B,4aff09b1,2026-12-09T15:22:20Z,"Mac16,10",Apple M4,Darwin 27.3.0 arm64,csv
 perf-B,4aff09b1,2026-12-09T15:22:20Z,"Mac16,10",Apple M4,Darwin 27.3.0 arm64,csv2 0.2.4 (v0.2.4-20-g4aff09b1),--regex status=500,1.762,20619
 perf-B,4aff09b1,2026-12-09T15:22:20Z,"Mac16,10",Apple M4,Darwin 27.3.0 arm64,csv2 0.2.4 (v0.2.4-20-g4aff09b1),"--regex status=500|ERROR worker-7 ",2.504,268042
 perf-B,4aff09b1,2026-12-09T15:22:20Z,"Mac16,10",Apple M4,Darwin 27.3.0 arm64,csv2 0.2.4 (v0.2.4-20-g4aff09b1),--regex (no hit),1.567,0
+perf-C,7591c667,2026-12-09T15:24:54Z,"Mac16,10",Apple M4,Darwin 27.3.0 arm64,csv2 0.2.4 (v0.2.4-22-g7591c667),-count,0.394,2000000
+perf-C,7591c667,2026-12-09T15:24:54Z,"Mac16,10",Apple M4,Darwin 27.3.0 arm64,csv2 0.2.4 (v0.2.4-22-g7591c667),-r,1.013,2000000
+perf-C,7591c667,2026-12-09T15:24:54Z,"Mac16,10",Apple M4,Darwin 27.3.0 arm64,csv2 0.2.4 (v0.2.4-22-g7591c667),-contains status=500,0.334,20619
+perf-C,7591c667,2026-12-09T15:24:54Z,"Mac16,10",Apple M4,Darwin 27.3.0 arm64,csv2 0.2.4 (v0.2.4-22-g7591c667),-contains (no hit),0.230,0
+perf-C,7591c667,2026-12-09T15:24:54Z,"Mac16,10",Apple M4,Darwin 27.3.0 arm64,csv2 0.2.4 (v0.2.4-22-g7591c667),--regex status=500,0.371,20619
+perf-C,7591c667,2026-12-09T15:24:54Z,"Mac16,10",Apple M4,Darwin 27.3.0 arm64,csv2 0.2.4 (v0.2.4-22-g7591c667),"--regex status=500|ERROR worker-7 ",1.179,268042
+perf-C,7591c667,2026-12-09T15:24:54Z,"Mac16,10",Apple M4,Darwin 27.3.0 arm64,csv2 0.2.4 (v0.2.4-22-g7591c667),--regex (no hit),0.271,0
