@@ -15825,3 +15825,27 @@ ugrep 7.8.5 bug, seen only on macOS arm64 builds: `echo aXPP | ugrep -cE 'a[A-Z]
 ugrep 7.8.4, x86_64 builds and an aarch64 Linux build print 1);
 rewording the pattern did not escape it (`\$\{T[^}:]*SKIPPED:-0\}` also extracts nothing), so the "uses" are now
 extracted with zsh's own `=~`, giving the same 55 flags under either grep.
+Root cause (2026-12-10): not NEON but libc++. `reflex::Ranges` searched for the first overlapping range with a
+key that is not a strict weak ordering; libc++ returns a different equivalent node than libstdc++, and a range was
+lost from the DFA cut's lookback set. Fixed in raliclo/ugrep 22167db with a point key; six `-E` cases in its
+tests/verify.sh fail against the unfixed header under Apple clang.
+
+**成因與修正（2026-12-10，raliclo/ugrep 22167db）**：不是 NEON，也不是 CPU，而是 C++ 標準函式庫。在同一台 M4 上，
+Apple clang＋libc++ 建置印 0，gcc 16＋libstdc++ 建置印 1；`--disable-neon`、`-O0`、ASan／UBSan 與 libc++ debug
+hardening 都不改變結果、也不回報任何錯誤。以 RE/flex `-DDEBUG` 追蹤兩種建置：DFA 完全相同，分歧在 DFA cut 的 lookback
+集合（libc++ 是 `A..O a`，應為 `A..Z a`）。根源在 `include/reflex/ranges.h`：`reflex::Ranges` 以 `[lo,hi]` 本身為鍵，用
+`std::set::find`／`lower_bound` 找第一個重疊範圍；這個鍵可能同時與兩個已存範圍等價，而它們彼此並不等價——不是嚴格弱序，
+結果未定義。libc++ 回傳它最先遇到的等價節點，接著往前的合併就漏掉 `Q..Z`。單獨重現：
+
+```
+$ cat oranges_t.cpp    # 依序 insert 65..79、81..90、97、80，印出結果
+$ clang++ -std=c++11 -I include oranges_t.cpp && ./a.out | tail -1
+insert 80 (want 65,91) [65,80) [97,98)
+$ g++-16 -std=c++11 -I include oranges_t.cpp && ./a.out | tail -1
+insert 80 (want 65,91) [65,91) [97,98)
+```
+
+修正改以單點鍵 `[lo,lo]` 搜尋（最多與一個已存範圍等價），再檢查是否與 `[lo,hi]` 重疊。fork 的 `tests/verify.sh` 加了
+六個 `-E` 案例：以 Apple clang 對未修正的標頭建置時 `make test` 失敗（`'a[A-Z]*PP' on 'aXPP' expected 1 got 0`），
+修正後 Apple clang 與 gcc 16 都 ALL TESTS PASSED。csv2 的 T241a 仍以 zsh 抽取、T375 仍在：未修正的 ugrep（例如 brew 7.8.5）
+依然可能出現在某些節點上。
