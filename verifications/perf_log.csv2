@@ -1,0 +1,9 @@
+tag,commit,recorded_utc,model,cpu,os,csv2_version,operation,seconds,matching_lines
+標籤,commit,記錄時間UTC,機型,CPU,作業系統,csv2版本,操作,秒數,命中行數
+perf-baseline,8e429404,2026-12-09T14:28:25Z,"Mac16,10",Apple M4,Darwin 27.3.0 arm64,csv2 0.2.4 (v0.2.4-17-g8e429404),-count,3.671,2000000
+perf-baseline,8e429404,2026-12-09T14:28:25Z,"Mac16,10",Apple M4,Darwin 27.3.0 arm64,csv2 0.2.4 (v0.2.4-17-g8e429404),-r,4.196,2000000
+perf-baseline,8e429404,2026-12-09T14:28:25Z,"Mac16,10",Apple M4,Darwin 27.3.0 arm64,csv2 0.2.4 (v0.2.4-17-g8e429404),-contains status=500,4.136,20619
+perf-baseline,8e429404,2026-12-09T14:28:25Z,"Mac16,10",Apple M4,Darwin 27.3.0 arm64,csv2 0.2.4 (v0.2.4-17-g8e429404),-contains (no hit),4.120,0
+perf-baseline,8e429404,2026-12-09T14:28:25Z,"Mac16,10",Apple M4,Darwin 27.3.0 arm64,csv2 0.2.4 (v0.2.4-17-g8e429404),--regex status=500,4.981,20619
+perf-baseline,8e429404,2026-12-09T14:28:25Z,"Mac16,10",Apple M4,Darwin 27.3.0 arm64,csv2 0.2.4 (v0.2.4-17-g8e429404),"--regex status=500|ERROR worker-7 ",5.735,268042
+perf-baseline,8e429404,2026-12-09T14:28:25Z,"Mac16,10",Apple M4,Darwin 27.3.0 arm64,csv2 0.2.4 (v0.2.4-17-g8e429404),--regex (no hit),4.830,0
