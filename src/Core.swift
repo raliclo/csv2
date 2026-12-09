@@ -648,10 +648,83 @@ public final class RecordParser {
             bomPending = []
             bomDone = true
         }
-        for b in bytes {
-            try consume(b)
-            if stopped { return }
+        // Phase 16 A. Runs of plain bytes go in with one append each; every
+        // other byte still goes through consume(). A plain byte is one that
+        // consume() would only append: in .fieldStart/.unquoted anything but
+        // LF, CR and (outside .lines) a comma -- and not a quote opening a
+        // field; in .quoted anything but a quote, LF and CR. Such a byte
+        // never ends a field or a record and never moves `line`, so the
+        // records, offsets, line numbers and faults are those of the
+        // byte-by-byte loop. The scan reads a local buffer, so it pays none
+        // of the per-access exclusivity checks that took ~45% of a parse
+        // (`sample`, M4, 2026-12-09).
+        // 第 16 階段 A。連續的普通位元組一次附加；其他位元組仍經過 consume()。普通位元組指 consume() 只會
+        // 附加的那些：在 .fieldStart／.unquoted 中，LF、CR 與（.lines 以外的）逗號之外的一切——且不是開啟欄位
+        // 的引號；在 .quoted 中，引號、LF、CR 之外的一切。這樣的位元組不會結束欄位或紀錄、不會改變 `line`，
+        // 所以紀錄、位移、行號與錯誤都與逐位元組的迴圈相同。掃描讀的是區域緩衝區，不付每次存取的獨佔檢查——
+        // 那佔了一次解析約 45%（`sample`，M4，2026-12-09）。
+        try bytes.withUnsafeBufferPointer { buf in
+            let n = buf.count
+            var i = 0
+            while i < n {
+                if !pendingCR {
+                    let j = plainRunEnd(buf, from: i)
+                    if j > i {
+                        appendRun(buf, from: i, to: j)
+                        i = j
+                        continue
+                    }
+                }
+                try consume(buf[i])
+                i += 1
+                if stopped { return }
+            }
         }
+    }
+
+    /// The end of the run of plain bytes starting at `i` (see feed()), or `i`
+    /// when the byte at `i` must go through consume().
+    /// 從 `i` 開始的普通位元組段的結尾（見 feed()）；`i` 上的位元組必須經過 consume() 時回傳 `i`。
+    @inline(__always)
+    private func plainRunEnd(_ buf: UnsafeBufferPointer<UInt8>, from i: Int) -> Int {
+        let n = buf.count
+        var j = i
+        switch state {
+        case .fieldStart, .unquoted:
+            let lines = format == .lines
+            if !lines && state == .fieldStart && buf[i] == BYTE_DQUOTE { return i }
+            while j < n {
+                let b = buf[j]
+                if b == BYTE_LF || b == BYTE_CR || (b == BYTE_COMMA && !lines) { break }
+                j += 1
+            }
+        case .quoted:
+            while j < n {
+                let b = buf[j]
+                if b == BYTE_DQUOTE || b == BYTE_LF || b == BYTE_CR { break }
+                j += 1
+            }
+        case .quotedQuote, .afterQuoted:
+            return i
+        }
+        return j
+    }
+
+    /// What consume() does to each byte of a plain run, done once for the run.
+    /// consume() 對普通位元組段裡每個位元組做的事，對整段做一次。
+    @inline(__always)
+    private func appendRun(_ buf: UnsafeBufferPointer<UInt8>, from i: Int, to j: Int) {
+        let run = UnsafeBufferPointer(rebasing: buf[i..<j])
+        if format == .csv2 && !fieldHasBackslash && run.contains(BYTE_BACKSLASH) {
+            fieldHasBackslash = true
+        }
+        rawBuf.append(contentsOf: run)
+        valBuf.append(contentsOf: run)
+        if state != .quoted {
+            state = .unquoted
+            recordDirty = true
+        }
+        offset += j - i
     }
 
     private func consume(_ b: UInt8) throws {

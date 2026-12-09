@@ -4258,7 +4258,7 @@ with the same `cpu` only.
   連結 ugrep／RE-flex：在三個作業系統上只用 Foundation 的建置裡加入 C++ 相依，處理的卻是較小的那部分時間。
 
 - [x] baseline recorded on M4 (`perf-baseline`)
-- [ ] A: the parser keeps the suite at 0 FAIL on macOS, Linux guest and CI, and `perf-A` is recorded
+- [ ] A: the parser keeps the suite at 0 FAIL on macOS, Linux guest and CI, chunk-boundary runs read as byte by byte (T372a–e), and `perf-A` is recorded
 - [ ] B: prefiltered output equals the full parse byte for byte, including record numbers after a hit-free stretch and needles that must take the old path; `perf-B` recorded
 - [ ] C: prefiltered `--regex` equals the unfiltered output byte for byte; non-literal patterns take the old path; `perf-C` recorded
 

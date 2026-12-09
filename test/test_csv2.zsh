@@ -19638,6 +19638,56 @@ else
     bad "T371n parallel and single-threaded differ, or the parallel path did not run / 平行與單執行緒不同，或平行路徑沒有執行"
 fi
 
+# ---------------------------------------------------------------------
+# T372 -- the parser's plain-byte runs across the 64 KiB read chunks (Phase 16 A).
+# T372 —— 解析器的普通位元組段跨過 64 KiB 讀取區塊（第 16 階段 A）。
+#
+# feed() appends a run of plain bytes at once and hands every other byte to
+# consume(). A run cut by a chunk boundary must come out as if read byte by
+# byte, so each fixture puts the delicate byte exactly on a boundary: an
+# unquoted value across 65536, a `""` split at 131071/131072 inside a quoted
+# field that also holds a newline, a CRLF split at 196607/196608, and in a
+# .csv2 a `\n` escape whose backslash is byte 65535. A build that dropped the
+# backslash flag from the run path read the last one as `abc\nd` literally.
+# feed() 一次附加一段普通位元組，其他位元組交給 consume()。被區塊邊界切開的一段，結果必須與逐位元組
+# 讀取相同，所以每個 fixture 都把關鍵位元組放在邊界上：跨過 65536 的未加引號值、在 131071／131072
+# 被切開的 `""`（所在的引號欄位還含換行）、在 196607／196608 被切開的 CRLF，以及 .csv2 裡反斜線恰為
+# 第 65535 個位元組的 `\n` 跳脫。一個在段路徑中漏掉反斜線旗標的建置，把最後一個讀成字面的 `abc\nd`。
+# ---------------------------------------------------------------------
+_t372_pad_to() {   # pad file $1 so that its next record starts at byte $2
+    local cur=$(wc -c < "$1" | tr -d ' ')
+    local n=$(( $2 - cur - 3 ))
+    local pad=''
+    pad=${(l:$n::x:)pad}    # a named parameter: the suite runs under no_unset
+    printf 'p,%s\n' "$pad" >> "$1"
+}
+_t372_u=''
+_t372_u=${(l:20::u:)_t372_u}
+printf 'id,v\n' > "$TMP/t372.csv"
+_t372_pad_to "$TMP/t372.csv" 65530
+printf '1,%s\n' "$_t372_u" >> "$TMP/t372.csv"
+_t372_pad_to "$TMP/t372.csv" 131065
+printf '2,"xxx""y\nz"\n' >> "$TMP/t372.csv"
+_t372_pad_to "$TMP/t372.csv" 196600
+printf '3,abcde\r\n' >> "$TMP/t372.csv"
+printf '4,end\n' >> "$TMP/t372.csv"
+assert_eq "$("$CSV2" -get 2:2 -i "$TMP/t372.csv")" "$_t372_u" \
+    "T372a an unquoted value across the 65536 boundary is whole / 跨過 65536 的未加引號值是完整的"
+assert_eq "$("$CSV2" -get 4:2 -i "$TMP/t372.csv")" $'xxx"y\nz' \
+    "T372b a \"\" split at 131071/131072 is one quote, and the quoted newline is kept / 在 131071／131072 被切開的 \"\" 是一個引號，引號內的換行保留"
+assert_eq "$("$CSV2" -get 6:2 -i "$TMP/t372.csv")" "abcde" \
+    "T372c a CRLF split at 196607/196608 ends the record, the CR not in the value / 在 196607／196608 被切開的 CRLF 結束紀錄，CR 不在值裡"
+assert_eq "$("$CSV2" -mid 7,7 --json -i "$TMP/t372.csv" | sed -n 2p)" '{"record":7,"line":9,"fields":{"id":"4","v":"end"}}' \
+    "T372d record and line numbers after the boundaries count the quoted newline / 邊界之後的紀錄號與行號算進了引號內的換行"
+printf 'id,v\n編號,值\n' > "$TMP/t372.csv2"
+_t372_pad_to "$TMP/t372.csv2" 65530
+printf '5,abc\\nd\n' >> "$TMP/t372.csv2"
+printf '6,end\n' >> "$TMP/t372.csv2"
+assert_eq "$("$CSV2" -mid 2,2 --json -i "$TMP/t372.csv2" | sed -n 2p)" '{"record":2,"line":4,"fields":{"id":"5","v":"abc\nd"}}' \
+    "T372e a .csv2 escape whose backslash is byte 65535 is still unescaped / 反斜線恰為第 65535 個位元組的 .csv2 跳脫仍被還原"
+unfunction _t372_pad_to
+unset _t372_u
+
 # T229's flag is consumed HERE, not in the block above, because T229 RUNS after
 # that block: its flag is not yet set when the block executes.
 #
