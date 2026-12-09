@@ -15801,9 +15801,10 @@ ugrep 7.8.5 aarch64-apple-darwin27.0.0 +neon/AArch64; ...
 ```
 
 2026-12-10 查 Genivia/ugrep：master 即 v7.8.5，2026-11-01 之後的 issue（#577–#587）沒有這一條。
-**只在 arm64（NEON）建置重現**：M4 的 brew 7.8.5（`+neon/AArch64`）與 raliclo/ugrep 4a1ef41 在 macos-arm64 的建置都印 0；
-csv2-win 回報 x86_64（`+avx2`）的上游 Windows 執行檔與 WSL 從同一版建置的執行檔都印 1。aarch64 Linux 的 guest 若以
-ugrep 當 `/bin/grep`，應預期會遇到。raliclo/ugrep 的 BRE 錨點修正（4a1ef41）與這一條無關，修正後仍印 0。
+**目前只在 macOS arm64 重現**：M4 的 brew 7.8.5（`aarch64-apple-darwin`，`+neon/AArch64`）與 raliclo/ugrep 4a1ef41
+在 macos-arm64 的建置都印 0。其他平台都印 1：csv2-win 回報的 x86_64（`+avx2`）上游 Windows 執行檔與 WSL 建置；
+LinuxCS-M4 回報的 guest `/bin/grep`（aarch64 Linux，`+neon`，由 6d5d57e 建置），`-E` 與不加 `-E` 皆是。
+所以不是單純的 NEON 路徑，差別可能在編譯器、建置選項或 CPU。raliclo/ugrep 的 BRE 錨點修正（4a1ef41）與這一條無關。
 
 **修正**：T355、T357a 改用 `grep -F`（固定字串，不分實作）。T241a 抽取「取用」的部分不再用 grep，改用 zsh 自己的 `=~`（C 函式庫的 regex）：
 試過的改寫在 ugrep 7.8.5 下也一樣漏抓，例如
@@ -15820,7 +15821,7 @@ ${T129_SKIPPED:-0}
 
 With ugrep 7.8.5 on PATH as `grep`, three cases failed. T355 and T357a are a dialect difference: a `$` in the
 middle of a BRE is a literal to BSD/GNU grep and an end anchor to ugrep; both now use `grep -F`. T241a is an
-ugrep 7.8.5 bug, seen on arm64/NEON builds only: `echo aXPP | ugrep -cE 'a[A-Z]*PP'` prints 0 (BSD grep, `ugrep -P`,
-ugrep 7.8.4 and x86_64/AVX2 builds print 1);
+ugrep 7.8.5 bug, seen only on macOS arm64 builds: `echo aXPP | ugrep -cE 'a[A-Z]*PP'` prints 0 (BSD grep, `ugrep -P`,
+ugrep 7.8.4, x86_64 builds and an aarch64 Linux build print 1);
 rewording the pattern did not escape it (`\$\{T[^}:]*SKIPPED:-0\}` also extracts nothing), so the "uses" are now
 extracted with zsh's own `=~`, giving the same 55 flags under either grep.
