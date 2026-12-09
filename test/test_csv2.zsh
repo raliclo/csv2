@@ -19830,6 +19830,73 @@ else
         "T375d the fixed-string match with ugrep as grep / 以 ugrep 當 grep 的固定字串比對"
 fi
 
+echo "--- T376: the width tables are sorted and disjoint, as Width.inRanges assumes / T376：寬度表排序且互不重疊，正如 Width.inRanges 所假設 ---"
+# ugrep 7.8.5's aXPP miss (TW) came from a range lookup whose key could match
+# two stored ranges. csv2's one range lookup, Width.inRanges, binary-searches
+# with a single code point, which is safe only while each table is sorted and
+# disjoint. T315 pins the tables to the generator's output, but a generator
+# that emitted an overlap would pass T315 and make inRanges answer by
+# position. (a) checks both tables; (b) is the control: a copy with one
+# overlap must be caught.
+# ugrep 7.8.5 的 aXPP 漏比對（TW）來自一個鍵可能同時對上兩個範圍的範圍查找。csv2 唯一的範圍查找
+# Width.inRanges 以單一碼位做二分搜尋，只有在每張表都排序且互不重疊時才安全。T315 把表釘在產生器的
+# 輸出上，但產生器若產出重疊，T315 照樣通過，而 inRanges 會依位置作答。(a) 檢查兩張表；(b) 是負控組：
+# 放進一個重疊的複本必須被抓到。
+_t376_check() {   # FILE -> prints "ok" or the first offending pair
+    local name line lo hi prev in=0 n=0
+    for name in wideRanges zeroRanges; do
+        prev=-1; in=0; n=0
+        while IFS= read -r line; do
+            if (( ! in )); then [[ $line == *"static let $name:"* ]] && in=1; continue; fi
+            [[ $line == *']'* && $line != *'('* ]] && break
+            while [[ $line =~ '\((0x[0-9A-Fa-f]+), *(0x[0-9A-Fa-f]+)\)' ]]; do
+                lo=$(( match[1] )); hi=$(( match[2] ))
+                if (( lo > hi || lo <= prev )); then print -r -- "$name: $match[1]..$match[2] after $(( [##16] prev ))"; return; fi
+                prev=$hi; (( n++ ))
+                line=${line[MEND+1,-1]}
+            done
+        done < $1
+        (( n > 50 )) || { print -r -- "$name: only $n ranges read"; return; }
+    done
+    print ok
+}
+assert_eq "$(_t376_check $ROOT/src/Width.swift)" "ok" \
+    "T376a wideRanges and zeroRanges are sorted, disjoint and non-empty / wideRanges 與 zeroRanges 排序、互不重疊且非空"
+LC_ALL=C sed 's/(0x1100, 0x115F)/(0x1100, 0x2330)/' $ROOT/src/Width.swift > $TMP/t376_bad.swift
+if cmp -s $ROOT/src/Width.swift $TMP/t376_bad.swift; then
+    bad "T376b the control did not change the table; the substitution target is gone, update T376 / 負控組沒有改到表，替換目標已不存在，請更新 T376"
+else
+    _t376_b=$(_t376_check $TMP/t376_bad.swift)
+    [[ $_t376_b != ok ]] && ok "T376b a table with an overlap is caught ($_t376_b) / 含重疊的表被抓到" \
+        || bad "T376b a table with an overlap passed / 含重疊的表竟然通過"
+fi
+
+echo "--- T377: --regex on the shapes behind ugrep's two bugs, same counts on every platform / T377：ugrep 兩個 bug 的樣式形狀，--regex 在每個平台計數相同 ---"
+# The two ugrep 7.8.5 bugs were a dialect difference (a mid-pattern `$`) and
+# a result that depended on the C++ library (`a[A-Z]*PP` missing aXPP under
+# libc++). csv2's --regex is ICU through Foundation on macOS and through
+# swift-corelibs-foundation on Linux and Windows, so the same question applies.
+# The expected counts are written here, not taken from grep, because on some
+# nodes grep is ugrep. They were checked against BSD grep -E on M4 and are the
+# same on aarch64 Linux. In --regex, `^` and `$` are anchors anywhere, as in
+# grep -E; csv2 has no basic-regex mode, so ugrep's BRE question does not arise.
+# ugrep 7.8.5 的兩個 bug，一個是方言差異（樣式中段的 `$`），一個是結果依 C++ 函式庫而不同
+#（libc++ 下 `a[A-Z]*PP` 漏掉 aXPP）。csv2 的 --regex 在 macOS 經 Foundation、在 Linux 與 Windows 經
+# swift-corelibs-foundation 使用 ICU，所以同樣的問題也適用。預期計數寫死在這裡，不取自 grep，因為某些節點的
+# grep 就是 ugrep。它們在 M4 上以 BSD grep -E 核對過，在 aarch64 Linux 上也相同。--regex 裡 `^` 與 `$` 在任何
+# 位置都是錨點，與 grep -E 相同；csv2 沒有基本正規式模式，ugrep 的 BRE 問題不會出現。
+printf '%s\n' 'aXPP' 'aXYPP' 'aPP' 'abXSKIPPED' 'xyTSKIPPED' '${T129_''SKIPPED:-0}' 'a$b' 'a^b' 'ab' 'zaXPP' > $TMP/t377
+_t377_fail=()
+for _t377_case in 'a[A-Z]*PP 4' 'a[B-Z]*PP 4' 'a[A-Z]*PPP 0' 'ab[A-Z]*SKIPPED 1' 'xyT[A-Z]*SKIPPED 1' \
+                  '\$\{T[0-9A-Za-z_]*SKIPPED:-0\} 1' '\$\{T[^}:]*D:-0\} 1' 'a\$b 1' 'a\^b 1' 'a$b 0' 'a^b 0' \
+                  '^a.*P$ 3' 'P$|^ab$ 5'; do
+    _t377_p=${_t377_case% *}; _t377_w=${_t377_case##* }
+    _t377_g=$("$CSV2" -contains "$_t377_p" --regex --filter -i $TMP/t377 2>&1 | wc -l | tr -d ' ')
+    [[ $_t377_g == $_t377_w ]] || _t377_fail+=("'$_t377_p' got $_t377_g want $_t377_w")
+done
+(( ${#_t377_fail} == 0 )) && ok "T377 13 --regex shapes give the written counts / 13 個 --regex 樣式得到寫明的計數" \
+    || bad "T377 ${(j:; :)_t377_fail} / 如上"
+
 # T229's flag is consumed HERE, not in the block above, because T229 RUNS after
 # that block: its flag is not yet set when the block executes.
 #
