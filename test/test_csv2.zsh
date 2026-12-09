@@ -12523,7 +12523,22 @@ echo "--- T241: every skip flag is counted, and every count has a flag / T241：
 # 與 T218 一樣，**先**丟掉註解行：這裡的註解提到旗標樣式，不丟掉就會被回報成未計數的旗標。
 _t241_code() { LC_ALL=C grep -vE '^[[:space:]]*#' "$1" }
 _t241_sets() { _t241_code "$1" | LC_ALL=C grep -oE '\bT[0-9A-Za-z_]*SKIPPED=1' | LC_ALL=C sed 's/=1$//' | LC_ALL=C sort -u }
-_t241_uses() { _t241_code "$1" | LC_ALL=C grep -oE '\$\{T[0-9A-Za-z_]*SKIPPED:-0\}' | LC_ALL=C sed 's/[${}]//g; s/:-0//' | LC_ALL=C sort -u }
+# The uses are extracted by zsh's own =~ (the C library's regex), not grep:
+# ugrep 7.8.5 as `grep` extracted none of them (TW), and no rewording of the
+# pattern was safe from that bug's shape.
+# 取用的部分以 zsh 自己的 =~（C 函式庫的 regex）抽取，不用 grep：以 `grep` 之名執行的 ugrep 7.8.5
+# 一個都抽不出來（TW），而且換哪一種寫法都不能保證避開那個錯誤的形狀。
+_t241_uses() {
+    local line rest; local -a out
+    for line in "${(@f)$(_t241_code "$1")}"; do
+        rest=$line
+        while [[ $rest =~ '\$\{(T[0-9A-Za-z_]*SKIPPED):-0\}' ]]; do
+            out+=("$match[1]")
+            rest=${rest[MEND+1,-1]}
+        done
+    done
+    (( ${#out} )) && print -rl -- "${(@u)out}" | LC_ALL=C sort -u
+}
 
 # zsh's own array subtraction, `${A:|B}` (via only_in_first), because `comm`
 # does not exist in the guest's busybox (mistakes.md entry 1: a test must not
@@ -18615,7 +18630,7 @@ echo "--- T355: measure_parallel_rss.zsh names its Linux output by architecture 
 # SL. The aarch64 guest and WSL2 both wrote measure_parallel_rss_output_linux.txt;
 # measure.zsh already names by architecture (PF).
 # SL。aarch64 guest 與 WSL2 都寫進 measure_parallel_rss_output_linux.txt；measure.zsh 早已依架構命名（PF）。
-assert_eq "$(grep -c 'measure_parallel_rss_output_linux_$(uname -m).txt' "$ROOT/verifications/measure_parallel_rss.zsh")" "1" \
+assert_eq "$(grep -cF 'measure_parallel_rss_output_linux_$(uname -m).txt' "$ROOT/verifications/measure_parallel_rss.zsh")" "1" \
     "T355 the x86_64 Linux output has a name of its own / x86_64 Linux 的輸出有自己的名字"
 
 echo "--- T356: -update-where on a file with no header row / T356：沒有標頭列的檔案上的 -update-where ---"
@@ -18645,7 +18660,7 @@ echo "--- T357: publish_matrix.zsh lets its EXIT trap run / T357：publish_matri
 # 每次發布都在 $TMPDIR 留下約 64M。只要腳本有那個 trap，就不得有任何一行 exec（a）。
 # 負控組（b）把舊的那一行放回一份複本，必須被抓到。
 _t357_execs() { LC_ALL=C grep -c -E '^[[:space:]]*exec[[:space:]]' "$1" | tr -d ' ' }
-if LC_ALL=C grep -q "trap 'rm -rf -- \"\$tmp\"' EXIT" "$ROOT/publish_matrix.zsh"; then
+if LC_ALL=C grep -qF "trap 'rm -rf -- \"\$tmp\"' EXIT" "$ROOT/publish_matrix.zsh"; then
     assert_eq "$(_t357_execs "$ROOT/publish_matrix.zsh")" "0" \
         "T357a publish_matrix.zsh has an EXIT trap and no exec that would skip it / publish_matrix.zsh 有 EXIT trap，且沒有會跳過它的 exec"
 else

@@ -15754,3 +15754,73 @@ In `verifications/module_api_win.bat`, passing `"%~dp0module_api.zsh"` gave MSYS
 **修正**：`test/test_csv2.zsh` 的 T229 條件改為 `if (( HAVE_SYMLINKS )) && ln -s ...`，與其他所有 symlink 測試共用同一份執行期探測。
 
 `T229`/`T320` tested `if ln -s ...` instead of `(( HAVE_SYMLINKS ))`; on MSYS2 without native symlinks `ln -s` copies the file and exits 0, causing `T229d`/`T229e`/`T320b`/`T320c` to fail on Windows CI (`47221944341`). Fixed to guard with `(( HAVE_SYMLINKS ))`.
+
+## TW. 把 ugrep 當成 `grep` 時，測試有三項失敗：兩項是樣式方言，一項是 ugrep 7.8.5 本身漏比對（2026-12-10 發現）
+
+來源：2026-12-10 另一個專案（multissh）在 VM 上發現 `Test/test_cmake_configure_marker.zsh` 的 grep 樣式中段有 `$`，
+GNU／BSD grep 當普通字元，ugrep 當行尾。為確認 csv2 有沒有同類寫法，在 M4 上把 `ugrep` 7.8.5（brew）以 `grep`
+之名放在 PATH 最前面跑完整測試：
+
+```
+$ ln -s /opt/homebrew/bin/ugrep $S/ugpath/grep
+$ env PATH=$S/ugpath:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin zsh -c './test/test_csv2.zsh'
+FAIL  T241a set-but-not-counted: T129_MODE_SKIPPED T129_SKIPPED T130C_SKIPPED ...
+FAIL  T355 the x86_64 Linux output has a name of its own (got '0', want '1')
+FAIL  T357a publish_matrix.zsh no longer sets the EXIT trap this case is about; update T357
+```
+
+**T355、T357a：樣式方言。** 兩者都是不帶 `-F` 的 BRE，樣式中段有 `$`：
+`grep -c 'measure_parallel_rss_output_linux_$(uname -m).txt'` 與
+`grep -q "trap 'rm -rf -- \"\$tmp\"' EXIT"`。BSD grep 把中段的 `$` 當字元，ugrep 當行尾錨點：
+
+```
+$ printf 'x measure_parallel_rss_output_linux_$(uname -m).txt y\n' > dl.txt
+$ /usr/bin/grep -c 'measure_parallel_rss_output_linux_$(uname -m).txt' dl.txt
+1
+$ /opt/homebrew/bin/ugrep -c 'measure_parallel_rss_output_linux_$(uname -m).txt' dl.txt
+0
+```
+
+**T241a：ugrep 7.8.5 的錯誤，不是方言。** `grep -oE '\$\{T[0-9A-Za-z_]*SKIPPED:-0\}'` 在 ugrep 下一筆都抽不出來。
+縮到最小的一例如下。觸發條件沒有釐清：都是「帶星號的字元類別後面接一段字串」，但 `PP` 會漏、`PQ` 不會，
+類別一個字元都沒吃時也不會；下面「修正」裡另有一個排除式類別的例子同樣漏抓。BSD grep、`ugrep -P` 與 ugrep 7.8.4（Claude Code 內建）都是 1：
+
+```
+$ echo aXPP | /opt/homebrew/bin/ugrep -cE 'a[A-Z]*PP'
+0
+$ echo aXPP | /usr/bin/grep -cE 'a[A-Z]*PP'
+1
+$ echo aXPQ | /opt/homebrew/bin/ugrep -cE 'a[A-Z]*PQ'
+1
+$ echo aPP  | /opt/homebrew/bin/ugrep -cE 'a[A-Z]*PP'
+1
+$ echo aXPP | /opt/homebrew/bin/ugrep -cP 'a[A-Z]*PP'
+1
+$ /opt/homebrew/bin/ugrep --version | head -1
+ugrep 7.8.5 aarch64-apple-darwin27.0.0 +neon/AArch64; ...
+```
+
+2026-12-10 查 Genivia/ugrep：master 即 v7.8.5，2026-11-01 之後的 issue（#577–#587）沒有這一條。
+**只在 arm64（NEON）建置重現**：M4 的 brew 7.8.5（`+neon/AArch64`）與 raliclo/ugrep 4a1ef41 在 macos-arm64 的建置都印 0；
+csv2-win 回報 x86_64（`+avx2`）的上游 Windows 執行檔與 WSL 從同一版建置的執行檔都印 1。aarch64 Linux 的 guest 若以
+ugrep 當 `/bin/grep`，應預期會遇到。raliclo/ugrep 的 BRE 錨點修正（4a1ef41）與這一條無關，修正後仍印 0。
+
+**修正**：T355、T357a 改用 `grep -F`（固定字串，不分實作）。T241a 抽取「取用」的部分不再用 grep，改用 zsh 自己的 `=~`（C 函式庫的 regex）：
+試過的改寫在 ugrep 7.8.5 下也一樣漏抓，例如
+
+```
+$ echo '(( ${T129_SKIPPED:-0} ))' | /opt/homebrew/bin/ugrep -oE '\$\{T[^}:]*SKIPPED:-0\}'
+$ echo '(( ${T129_SKIPPED:-0} ))' | /usr/bin/grep -oE '\$\{T[^}:]*SKIPPED:-0\}'
+${T129_SKIPPED:-0}
+```
+
+所以不再猜測哪一種寫法安全。新的抽取在 BSD grep 與 ugrep 的 PATH 下都得到 55 個旗標，與舊寫法以 BSD grep 抽出的
+集合逐位元組相同。抽取「設定」的 `\bT[0-9A-Za-z_]*SKIPPED=1` 在 ugrep 下正確，維持不動。
+修正後再以同一個 PATH 跑完整測試，三項皆通過。
+
+With ugrep 7.8.5 on PATH as `grep`, three cases failed. T355 and T357a are a dialect difference: a `$` in the
+middle of a BRE is a literal to BSD/GNU grep and an end anchor to ugrep; both now use `grep -F`. T241a is an
+ugrep 7.8.5 bug, seen on arm64/NEON builds only: `echo aXPP | ugrep -cE 'a[A-Z]*PP'` prints 0 (BSD grep, `ugrep -P`,
+ugrep 7.8.4 and x86_64/AVX2 builds print 1);
+rewording the pattern did not escape it (`\$\{T[^}:]*SKIPPED:-0\}` also extracts nothing), so the "uses" are now
+extracted with zsh's own `=~`, giving the same 55 flags under either grep.
