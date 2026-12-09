@@ -19688,6 +19688,53 @@ assert_eq "$("$CSV2" -mid 2,2 --json -i "$TMP/t372.csv2" | sed -n 2p)" '{"record
 unfunction _t372_pad_to
 unset _t372_u
 
+# ---------------------------------------------------------------------
+# T373 -- the .lines prefilter for -contains (Phase 16 B).
+# T373 —— -contains 在 .lines 上的預篩（第 16 階段 B）。
+#
+# A `.lines` record is one line and one cell, so a line without the needle is
+# counted and passed over instead of being built. The output must be the one
+# the full parse gives: TRACE turns the prefilter off (it names every
+# non-emitted record), so the same search under --debug=trace is the
+# reference. The fixture has a BOM, an empty line, a line holding a CR (it
+# must take the byte path), a hit on the last line with no newline, and
+# --json, whose meta line carries the total. A build whose skip path did not
+# advance the line number gave 238 differences in the differential fuzz.
+# `.lines` 的一筆就是一行、一格，所以不含 needle 的行只計數、略過，不建立。輸出必須與完整解析相同：TRACE
+# 會關掉預篩（它會點名每一筆沒有輸出的紀錄），所以同一個搜尋在 --debug=trace 下的結果就是對照。fixture 含
+# BOM、空行、含 CR 的行（必須走逐位元組路徑）、最後一行沒有換行而命中，以及 --json——它的 meta 行帶著總數。
+# 一個略過路徑不推進行號的建置，在差分模糊測試裡產生了 238 處差異。
+# ---------------------------------------------------------------------
+printf '\xef\xbb\xbfalpha\nMIT one\n\nx\ry MIT\nplain\n"q",MIT\nlast MIT' > "$TMP/t373"
+_t373_dbg=$("$CSV2" -contains MIT --json -debug -i "$TMP/t373" 2>&1 >/dev/null)
+if [[ $_t373_dbg == *"prefilter on"* && $_t373_dbg == *"passed over 3 records"* ]]; then
+    ok "T373a a plain search on a .lines input takes the prefilter and says so under -debug / .lines 上的一般搜尋走預篩，並在 -debug 下說明"
+else
+    bad "T373a $(print -r -- $_t373_dbg | grep -i prefilter | head -2) / 訊息如上"
+fi
+assert_eq "$("$CSV2" -contains MIT --json -i "$TMP/t373")" \
+    "$("$CSV2" -contains MIT --json --debug=trace -i "$TMP/t373" 2>/dev/null)" \
+    "T373b prefiltered --json equals the full parse, meta total included / 預篩後的 --json 與完整解析相同，含 meta 的總數"
+assert_eq "$("$CSV2" -contains MIT --filter --physical -i "$TMP/t373")" \
+    "$("$CSV2" -contains MIT --filter --physical --debug=trace -i "$TMP/t373" 2>/dev/null)" \
+    "T373c prefiltered --filter --physical equals the full parse / 預篩後的 --filter --physical 與完整解析相同"
+_t373_a=$("$CSV2" -contains MIT -A 1 -debug -i "$TMP/t373" 2>&1 >/dev/null)
+_t373_n=$("$CSV2" -contains MIT --normalize -debug -i "$TMP/t373" 2>&1 >/dev/null)
+if [[ $_t373_a != *prefilter* && $_t373_n != *prefilter* ]]; then
+    ok "T373d -A and --normalize decline the prefilter / -A 與 --normalize 不走預篩"
+else
+    bad "T373d the prefilter ran under -A or --normalize / 預篩在 -A 或 --normalize 下執行了"
+fi
+# The bare-CR check survives: a line with a CR never takes the skip path.
+# 裸 CR 的檢查仍在：含 CR 的行永遠不走略過路徑。
+printf 'a\nb MIT\nc\r' > "$TMP/t373_cr"
+_t373_cr=$("$CSV2" -contains MIT -i "$TMP/t373_cr" 2>&1)
+if [[ $? -ne 0 && $_t373_cr == *"bare carriage return"* ]]; then
+    ok "T373e a file ending in a bare CR is still refused on the prefilter path / 以裸 CR 結尾的檔案在預篩路徑上仍被拒絕"
+else
+    bad "T373e $(print -r -- $_t373_cr | head -1) / 訊息如上"
+fi
+
 # T229's flag is consumed HERE, not in the block above, because T229 RUNS after
 # that block: its flag is not yet set when the block executes.
 #

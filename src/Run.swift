@@ -1529,11 +1529,43 @@ func runSelect(_ o: Options) throws {
        let csvOut = emitter as? CSVEmitter {
         csvOut.inputEndedWithoutNewline = { parser.endedWithoutNewline }
     }
+    // Phase 16 B. On a `.lines` input a record is one line and one cell, so a
+    // line not holding the needle cannot be a hit, and when nothing else looks
+    // at non-hits it need not be built. Everything that does look at them
+    // turns this off: context (-A/-B/-C), a range or -tail, a transform, an
+    // index being built, TRACE (it names every skipped record), --normalize
+    // (a line can hold the needle only after NFC), --regex (Phase 16 C), a
+    // search scope, and a needle holding CR or LF (no line can then be
+    // judged from its bytes alone). `seen` is taken from the parser at the
+    // end, since skipped records never reach the sink.
+    // 第 16 階段 B。在 `.lines` 輸入上，一筆就是一行、一格，所以不含 needle 的行不可能命中；當沒有別的東西
+    // 會看那些未命中的紀錄時，就不必建立它們。任何會看它們的東西都會關掉這條路：前後文（-A/-B/-C）、範圍或
+    // -tail、轉換、正在建立的索引、TRACE（它會點名每一筆被略過的紀錄）、--normalize（一行可能在 NFC 之後才
+    // 含 needle）、--regex（第 16 階段 C）、搜尋範圍，以及含 CR 或 LF 的 needle（那時無法只憑位元組判斷一行）。
+    // `seen` 在最後由解析器取得，因為被略過的紀錄永遠到不了 sink。
+    let lineSkipNeedle: [UInt8]? = {
+        guard plan.format == .lines, searching, let s = o.contains, !o.regex, !o.normalize,
+              o.searchScope == nil, o.before == 0, o.after == 0,
+              lower == 1, upper == Int.max, tailN == nil, builder == nil,
+              o.hashCols == nil, o.encryptCols == nil, o.decryptCols == nil,
+              Logger.shared.threshold > .trace else { return nil }
+        let needle = [UInt8](s.utf8)
+        if needle.isEmpty || needle.contains(BYTE_LF) || needle.contains(BYTE_CR) { return nil }
+        return needle
+    }()
+    if let needle = lineSkipNeedle {
+        parser.skipLine = { line in !bufferContains(line, needle) }
+        Logger.shared.debug("select: .lines prefilter on; lines without the needle are counted, not parsed")
+    }
     while !parser.stopped, let chunk = plan.source.next() {
         try parser.feed(chunk)
     }
     if !parser.stopped { try parser.finish() }
     if let e = pendingError { throw e }
+    if lineSkipNeedle != nil {
+        seen = parser.recordsEmitted - plan.headerRows
+        Logger.shared.debug("select: .lines prefilter passed over \(parser.linesSkipped) records")
+    }
 
     if headers.count < plan.headerRows {
         throw fault("\(plan.describedPath): expected \(plan.headerRows) header row(s), found \(headers.count)",

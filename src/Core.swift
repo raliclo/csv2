@@ -667,6 +667,29 @@ public final class RecordParser {
             let n = buf.count
             var i = 0
             while i < n {
+                // Phase 16 B: a whole `.lines` record the caller says cannot
+                // match is counted and passed over without being built. Only
+                // at a record's first byte, only with its LF in this buffer,
+                // and never for a line holding a CR (the CR checks stay on
+                // the byte-by-byte path).
+                // 第 16 階段 B：呼叫端說不可能命中的整筆 `.lines` 紀錄，只計數、不建立就略過。只在紀錄的
+                // 第一個位元組、只在它的 LF 位於這個緩衝區內，且絕不用於含 CR 的行（CR 的檢查留在逐位元組路徑上）。
+                if let skip = skipLine, format == .lines, !pendingCR, state == .fieldStart,
+                   !recordDirty, fields.isEmpty {
+                    var k = i
+                    var sawCR = false
+                    while k < n {
+                        let b = buf[k]
+                        if b == BYTE_LF { break }
+                        if b == BYTE_CR { sawCR = true }
+                        k += 1
+                    }
+                    if k < n && !sawCR && skip(UnsafeBufferPointer(rebasing: buf[i..<k])) {
+                        skipRecord(length: k - i)
+                        i = k + 1
+                        continue
+                    }
+                }
                 if !pendingCR {
                     let j = plainRunEnd(buf, from: i)
                     if j > i {
@@ -680,6 +703,34 @@ public final class RecordParser {
                 if stopped { return }
             }
         }
+    }
+
+    /// Phase 16 B. Set by a search on a `.lines` input: given a line's bytes
+    /// (no LF, no CR), true means no record holding exactly those bytes can be
+    /// part of the output. Such a record is counted and its bytes passed over;
+    /// the sink never sees it. The caller decides when that is safe -- see
+    /// `lineSkipNeedle` in Run.swift.
+    /// 第 16 階段 B。由 `.lines` 輸入上的搜尋設定：給定一行的位元組（不含 LF、CR），回傳 true 表示「恰好是這些
+    /// 位元組的紀錄不可能出現在輸出裡」。這樣的紀錄只計數、略過它的位元組；sink 永遠看不到它。何時安全由呼叫端
+    /// 決定——見 Run.swift 的 `lineSkipNeedle`。
+    var skipLine: ((UnsafeBufferPointer<UInt8>) -> Bool)?
+    private(set) var linesSkipped = 0
+
+    /// What consume() and endRecord() do for an LF-terminated `.lines` record
+    /// of `length` plain bytes, without building the record or calling the
+    /// sink: the same offset, line, record count and terminator state.
+    /// consume() 與 endRecord() 對一筆「`length` 個普通位元組、以 LF 結尾」的 `.lines` 紀錄所做的事，但不建立紀錄、
+    /// 不呼叫 sink：同樣的位移、行號、紀錄數與終止符狀態。
+    private func skipRecord(length: Int) {
+        sawLF = true
+        lfCount += 1
+        lastTerminatorWasCRLF = false
+        line += 1
+        offset += length + 1
+        recordsEmitted += 1
+        linesSkipped += 1
+        recOffset = offset
+        recLine = line
     }
 
     /// The end of the run of plain bytes starting at `i` (see feed()), or `i`

@@ -15,6 +15,29 @@ import Foundation
 /// 比對的是解碼後的值，不是原始位元組。在 `a,"b,c",d` 中搜尋 `b,c` 必須命中
 /// 欄位 2；比對原始位元組會「找到」它，但那個位置跨越了引號，無法對應到任何
 /// 單一儲存格。
+/// bytesContain over a buffer the parser lends, without copying the line out
+/// (Phase 16 B). Same answer as bytesContain for the same bytes.
+/// 對解析器借出的緩衝區做 bytesContain，不把那一行複製出來（第 16 階段 B）。同樣的位元組，答案與 bytesContain 相同。
+func bufferContains(_ haystack: UnsafeBufferPointer<UInt8>, _ needle: [UInt8]) -> Bool {
+    if needle.isEmpty { return true }
+    let m = needle.count
+    if m > haystack.count { return false }
+    return needle.withUnsafeBufferPointer { nd in
+        let first = nd[0]
+        let last = haystack.count - m
+        var i = 0
+        while i <= last {
+            if haystack[i] == first {
+                var j = 1
+                while j < m && haystack[i + j] == nd[j] { j += 1 }
+                if j == m { return true }
+            }
+            i += 1
+        }
+        return false
+    }
+}
+
 func bytesContain(_ haystack: [UInt8], _ needle: [UInt8]) -> Bool {
     if needle.isEmpty { return true }
     if needle.count > haystack.count { return false }

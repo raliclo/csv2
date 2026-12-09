@@ -4247,6 +4247,18 @@ with the same `cpu` only.
   **C. `--regex` 的字面預篩**（`perf-C`）：樣式的每個分支都是純字面字串時，像 B 一樣以那些字面字串預篩，
   只在候選行上執行 `NSRegularExpression`；其他樣式走原本的路徑。
 
+**B is `.lines` only, decided while building it.** Skipping a record means
+not validating it, and on `.csv`/`.csv2` every record is validated (field
+count, quoting, escapes): a prefilter there would let a malformed file pass
+at rc=0 whenever the damage sits in a line without the needle. A `.lines`
+record has nothing to validate except CRs, and a line holding a CR is never
+skipped. `.csv2` would need a validate-only scan, which is most of what A
+already made cheap.
+**B 只用於 `.lines`，在實作時定案。** 略過一筆紀錄就等於不驗證它，而 `.csv`／`.csv2` 的每一筆都要驗證（欄數、
+引號、跳脫）：在那裡預篩，只要損壞落在不含 needle 的那一行，格式錯誤的檔案就會以 rc=0 被接受。`.lines` 的紀錄除了
+CR 之外沒有東西要驗證，而含 CR 的行永遠不會被略過。`.csv2` 需要一個「只驗證」的掃描，而那大部分正是 A 已經
+變便宜的東西。
+
 **Rejected / 否決：**
 - Shipping `-enforce-exclusivity=unchecked`: it turns an exclusivity bug
   into undefined behaviour instead of a trap. A reaches the same gain by
@@ -4259,7 +4271,7 @@ with the same `cpu` only.
 
 - [x] baseline recorded on M4 (`perf-baseline`)
 - [ ] A: the parser keeps the suite at 0 FAIL on macOS, Linux guest and CI, chunk-boundary runs read as byte by byte (T372a–e), and `perf-A` is recorded
-- [ ] B: prefiltered output equals the full parse byte for byte, including record numbers after a hit-free stretch and needles that must take the old path; `perf-B` recorded
+- [ ] B (`.lines` only, see above): prefiltered output equals the full parse byte for byte, including record numbers after a hit-free stretch, lines holding a CR, and searches that must decline (T373a–e); `perf-B` recorded
 - [ ] C: prefiltered `--regex` equals the unfiltered output byte for byte; non-literal patterns take the old path; `perf-C` recorded
 
 ## 待決問題
