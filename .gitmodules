@@ -1,0 +1,3 @@
+[submodule "Vendor/ugrep"]
+	path = Vendor/ugrep
+	url = https://github.com/Genivia/ugrep
