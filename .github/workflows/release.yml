@@ -184,7 +184,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           apt-get update -q
-          apt-get install -y -q --no-install-recommends git zsh zstd binutils python3 xxd locales
+          apt-get install -y -q --no-install-recommends git zsh zstd binutils python3 xxd locales curl ca-certificates
           usermod -s "$(command -v zsh)" "$(id -un)"
           echo LANG=C.UTF-8 >> "$GITHUB_ENV"
           echo LC_ALL=C.UTF-8 >> "$GITHUB_ENV"
@@ -330,17 +330,29 @@ jobs:
       # noisy, so a slow run must not fail the build -- but a row whose match
       # count differs from grep's does show as a failed step. The output goes
       # under test/*.log (ignored): release.zsh refuses a dirty tree.
+      # The log itself is the `sample_data` release asset (made by
+      # `search_speed.zsh --make-sample`), pinned by sha256 here, so every
+      # platform and every build times the same bytes.
       # **紀錄**而非關卡：在 2,000,000 行的 log 上比較 csv2 -contains 與 grep（Windows 另加
       # Select-String），寫進 job summary。README 引用這些比例；這裡讓每個平台每次建置都留一份。
       # 共享 runner 雜訊大，慢了不得讓建置失敗——但命中數與 grep 不同的列會讓這一步顯示失敗。輸出放在
-      # test/*.log（已 ignore）：release.zsh 拒絕不乾淨的工作樹。
+      # test/*.log（已 ignore）：release.zsh 拒絕不乾淨的工作樹。log 本身是 `sample_data` release 的 asset
+      # （由 `search_speed.zsh --make-sample` 產生），在這裡以 sha256 釘住，讓每個平台、每次建置都量同一份位元組。
       - name: Search speed record / 搜尋速度紀錄
         if: runner.os != 'Windows'
         continue-on-error: true
         shell: bash
+        env:
+          SAMPLE_DATA_URL: https://github.com/raliclo/csv2/releases/download/sample_data/sample_data.tar.zstd
+          SAMPLE_DATA_SHA256: 8ec4877ebef142d1df22d24a3f908aa08c54b6f4a4a79fbd4a25be3c1c1143af
         run: |
           set -o pipefail
-          zsh ./verifications/search_speed.zsh | tee test/search_speed.log
+          curl -fsSL --retry 3 -o test/sample_data.tar.zstd "$SAMPLE_DATA_URL"
+          if command -v sha256sum >/dev/null; then got=$(sha256sum < test/sample_data.tar.zstd)
+          else got=$(openssl dgst -sha256 -r < test/sample_data.tar.zstd); fi
+          got=${got%% *}
+          [ "$got" = "$SAMPLE_DATA_SHA256" ] || { echo "::error::sample_data.tar.zstd sha256 $got, pinned $SAMPLE_DATA_SHA256"; exit 1; }
+          zsh ./verifications/search_speed.zsh --data test/sample_data.tar.zstd | tee test/search_speed.log
 
       - name: Search speed record (Windows) / 搜尋速度紀錄（Windows）
         if: runner.os == 'Windows'
@@ -349,9 +361,16 @@ jobs:
         env:
           LANG: C.UTF-8
           LC_ALL: C.UTF-8
+          SAMPLE_DATA_URL: https://github.com/raliclo/csv2/releases/download/sample_data/sample_data.tar.zstd
+          SAMPLE_DATA_SHA256: 8ec4877ebef142d1df22d24a3f908aa08c54b6f4a4a79fbd4a25be3c1c1143af
         run: |
           set -o pipefail
-          zsh ./verifications/search_speed.zsh | tee test/search_speed.log
+          curl -fsSL --retry 3 -o test/sample_data.tar.zstd "$SAMPLE_DATA_URL"
+          if command -v sha256sum >/dev/null; then got=$(sha256sum < test/sample_data.tar.zstd)
+          else got=$(openssl dgst -sha256 -r < test/sample_data.tar.zstd); fi
+          got=${got%% *}
+          [ "$got" = "$SAMPLE_DATA_SHA256" ] || { echo "::error::sample_data.tar.zstd sha256 $got, pinned $SAMPLE_DATA_SHA256"; exit 1; }
+          zsh ./verifications/search_speed.zsh --data test/sample_data.tar.zstd | tee test/search_speed.log
 
       # Keep diagnostics even when tests fail; packaging still requires success.
       # 即使測試失敗也保留診斷；打包仍以測試成功為前提。
