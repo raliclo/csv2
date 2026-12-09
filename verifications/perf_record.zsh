@@ -78,10 +78,10 @@ esac
 [[ -n $cpu ]] || cpu=unknown
 os="$(uname -s) $(uname -r) $(uname -m)"
 
-# operation | args | pinned matching lines
+# operation | args | pinned matching lines (for -count: the count it prints)
 typeset -a OPS
 OPS=(
-    "-count"                                    "-count --no-index"                                              1
+    "-count"                                    "-count --no-index"                                              2000000
     "-r"                                        "-r --no-index"                                                  2000000
     "-contains status=500"                      "-contains status=500 --no-index"                                20619
     "-contains (no hit)"                        "-contains zzzznotthere --no-index"                              0
@@ -104,7 +104,8 @@ for (( i = 1; i <= ${#OPS}; i += 3 )); do
         (( rc == 0 )) || { print -u2 -- "perf_record.zsh: '$label' exited $rc: $(head -c 300 $W/err.txt)"; exit 1 }
         (( best < 0 || dt < best )) && best=$dt
     done
-    if [[ $label == -count ]]; then n=$(< $W/out.txt); [[ $n == $want ]] && lines=1 || lines="count $n"
+    # -count prints the number; every other row is counted by its output lines.
+    if [[ $label == -count ]]; then lines=$(tr -d ' \n' < $W/out.txt)
     else lines=$(wc -l < $W/out.txt | tr -d ' '); fi
     [[ $lines == $want ]] || { print -u2 -- "perf_record.zsh: '$label' gave $lines lines, pinned $want; nothing written"; exit 1 }
     ROWS+=("$label" "$(printf '%.3f' $best)" "$lines")
