@@ -112,19 +112,30 @@ for (( i = 1; i <= ${#OPS}; i += 3 )); do
     printf '%-40s %8.3f s  %s\n' $label $best $lines
 done
 
-if [[ ! -f $LOG ]]; then
+# Written to a copy and moved over the log only when every cell is in: a
+# failure half-way through a row (it happened: a value starting with `-`
+# was refused as a flag) must not leave a half-written row behind.
+# 先寫進複本，所有儲存格都寫完才移過去取代紀錄：寫到一半失敗（真的發生過：以 `-` 開頭的值被當成旗標拒絕）
+# 不得留下寫了一半的列。
+T=$W/perf_log.csv2
+if [[ -f $LOG ]]; then
+    cp -p -- $LOG $T || exit 1
+else
     $B -create 'tag,commit,recorded_utc,model,cpu,os,csv2_version,operation,seconds,matching_lines' \
-        '標籤,commit,記錄時間UTC,機型,CPU,作業系統,csv2版本,操作,秒數,命中行數' -o $LOG || exit 1
+        '標籤,commit,記錄時間UTC,機型,CPU,作業系統,csv2版本,操作,秒數,命中行數' -o $T || exit 1
+    chmod 644 $T
 fi
 now=$(TZ=UTC strftime '%Y-%m-%dT%H:%M:%SZ' $EPOCHSECONDS)
 for (( i = 1; i <= ${#ROWS}; i += 3 )); do
-    $B -append 'x,x,x,x,x,x,x,x,x,x' -i $LOG --in-place || exit 1
-    n=$($B -count -i $LOG) || exit 1
+    $B -append 'x,x,x,x,x,x,x,x,x,x' -i $T --in-place || exit 1
+    n=$($B -count -i $T) || exit 1
     c=1
     # Quoted: an unquoted empty value would vanish and shift every later cell.
+    # `--` before the value: an operation such as `-count` is data here.
     for v in "$TAG" "${head_full[1,8]}" "$now" "$model" "$cpu" "$os" "$ver" "${ROWS[i]}" "${ROWS[i+1]}" "${ROWS[i+2]}"; do
-        $B -update $n:$c "$v" -i $LOG --in-place || exit 1
+        $B -update $n:$c -- "$v" -i $T --in-place || exit 1
         (( c++ ))
     done
 done
+mv -f -- $T $LOG || exit 1
 print -r -- "appended $(( ${#ROWS} / 3 )) rows to ${LOG#$ROOT/} for $TAG on $cpu"
