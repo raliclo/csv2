@@ -345,6 +345,8 @@ jobs:
         env:
           SAMPLE_DATA_URL: https://github.com/raliclo/csv2/releases/download/sample_data/sample_data.tar.zstd
           SAMPLE_DATA_SHA256: 8ec4877ebef142d1df22d24a3f908aa08c54b6f4a4a79fbd4a25be3c1c1143af
+          CSV2_PLATFORM: ${{ matrix.platform }}
+          CSV2_RUNNER: ${{ matrix.runner }}
         run: |
           set -o pipefail
           curl -fsSL --retry 3 -o test/sample_data.tar.zstd "$SAMPLE_DATA_URL"
@@ -352,7 +354,7 @@ jobs:
           else got=$(openssl dgst -sha256 -r < test/sample_data.tar.zstd); fi
           got=${got%% *}
           [ "$got" = "$SAMPLE_DATA_SHA256" ] || { echo "::error::sample_data.tar.zstd sha256 $got, pinned $SAMPLE_DATA_SHA256"; exit 1; }
-          zsh ./verifications/search_speed.zsh --data test/sample_data.tar.zstd | tee test/search_speed.log
+          zsh ./verifications/search_speed.zsh --data test/sample_data.tar.zstd --record "test/search_speed-$CSV2_PLATFORM.csv2" | tee test/search_speed.log
 
       - name: Search speed record (Windows) / 搜尋速度紀錄（Windows）
         if: runner.os == 'Windows'
@@ -363,6 +365,8 @@ jobs:
           LC_ALL: C.UTF-8
           SAMPLE_DATA_URL: https://github.com/raliclo/csv2/releases/download/sample_data/sample_data.tar.zstd
           SAMPLE_DATA_SHA256: 8ec4877ebef142d1df22d24a3f908aa08c54b6f4a4a79fbd4a25be3c1c1143af
+          CSV2_PLATFORM: ${{ matrix.platform }}
+          CSV2_RUNNER: ${{ matrix.runner }}
         run: |
           set -o pipefail
           curl -fsSL --retry 3 -o test/sample_data.tar.zstd "$SAMPLE_DATA_URL"
@@ -370,7 +374,26 @@ jobs:
           else got=$(openssl dgst -sha256 -r < test/sample_data.tar.zstd); fi
           got=${got%% *}
           [ "$got" = "$SAMPLE_DATA_SHA256" ] || { echo "::error::sample_data.tar.zstd sha256 $got, pinned $SAMPLE_DATA_SHA256"; exit 1; }
-          zsh ./verifications/search_speed.zsh --data test/sample_data.tar.zstd | tee test/search_speed.log
+          zsh ./verifications/search_speed.zsh --data test/sample_data.tar.zstd --record "test/search_speed-$CSV2_PLATFORM.csv2" | tee test/search_speed.log
+
+      # The speed record with the machine beside it, kept apart from the test
+      # logs so publish_matrix.zsh can fold a release's eight into
+      # verifications/ci_speed_log.csv2 (ci_speed_merge.zsh). 90 days is the
+      # longest a public repository keeps an artifact; the folded log is
+      # what lasts.
+      # 帶著機器資訊的速度紀錄，與測試紀錄分開保存，讓 publish_matrix.zsh 能把一次發布的八份併進
+      # verifications/ci_speed_log.csv2（ci_speed_merge.zsh）。90 天是公開 repo 保存 artifact 的上限；
+      # 長期留下的是併進樹裡的那份。
+      - name: Search speed artifact / 搜尋速度紀錄 artifact
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: search-speed-${{ matrix.platform }}
+          path: |
+            test/search_speed-${{ matrix.platform }}.csv2
+            test/search_speed.log
+          retention-days: 90
+          if-no-files-found: ignore
 
       # Keep diagnostics even when tests fail; packaging still requires success.
       # 即使測試失敗也保留診斷；打包仍以測試成功為前提。

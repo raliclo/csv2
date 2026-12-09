@@ -62,14 +62,33 @@ zmodload zsh/datetime
 #        times against the archive's app.log after checking it against the
 #        SHA256SUMS inside. Without --data the log is generated as before.
 #        先以封存內的 SHA256SUMS 檢查 app.log，再拿它來量。不給 --data 時照舊現場產生。
+#    zsh verifications/search_speed.zsh --data ... --record OUT.csv2 [CSV2]
+#        also appends one row per tool to OUT.csv2 (created if missing),
+#        with the machine beside the numbers: CPU, cores, memory, OS, and
+#        the runner. CI keeps one per platform as an artifact, and
+#        publish_matrix.zsh folds a release's eight into
+#        verifications/ci_speed_log.csv2, so a later slowdown can be read
+#        against the same runner class rather than remembered.
+#        另把每個工具一列附加到 OUT.csv2（不存在就建立），數字旁邊記著機器：CPU、核心數、
+#        記憶體、作業系統與 runner。CI 每個平台各留一份做 artifact，publish_matrix.zsh 再把一次
+#        發布的八份併進 verifications/ci_speed_log.csv2，日後變慢時能對照同一類 runner，而不是
+#        靠記憶。
+#
+#  CSV2_PLATFORM and CSV2_RUNNER, when set (CI sets both from the matrix),
+#  name the row's platform and runner label; otherwise $OSTYPE-arch and
+#  "local".
+#  有設定 CSV2_PLATFORM 與 CSV2_RUNNER 時（CI 由 matrix 設定兩者），用它們當作該列的平台與
+#  runner 標籤；否則是 $OSTYPE-架構 與 "local"。
 
 HERE=${0:A:h}
 MAKE_SAMPLE=''
 DATA=''
+RECORD=''
 while (( $# )); do
     case $1 in
         --make-sample) MAKE_SAMPLE=${2:?--make-sample needs an output path}; shift 2 ;;
         --data)        DATA=${2:?--data needs a .tar.zstd path}; shift 2 ;;
+        --record)      RECORD=${2:?--record needs a .csv2 path}; shift 2 ;;
         --*)           print -u2 -- "search_speed.zsh: unknown option $1"; exit 2 ;;
         *)             break ;;
     esac
@@ -152,9 +171,61 @@ else
 fi
 size_mb=$(( $(wc -c < $L) / 1048576 ))
 
-typeset -a ROWS
+# The machine, so a number can later be compared with one from the same kind
+# of runner. Shared runners change hardware under one label; this says which
+# CPU actually ran it.
+# 機器資訊，讓日後的數字能與同一類 runner 的數字比較。共享 runner 在同一個標籤底下會換硬體；
+# 這裡記下實際跑它的是哪顆 CPU。
+hw_cpu='' hw_cores='' hw_mem='' hw_model='' hw_os=''
+case $OSTYPE in
+    darwin*)
+        hw_cpu=$(sysctl -n machdep.cpu.brand_string 2>/dev/null)
+        hw_cores=$(sysctl -n hw.ncpu 2>/dev/null)
+        mem=$(sysctl -n hw.memsize 2>/dev/null)
+        [[ $mem == <-> ]] && hw_mem=$(printf '%.1f' $(( mem / 1073741824.0 )))
+        hw_model=$(sysctl -n hw.model 2>/dev/null)
+        hw_os="macOS $(sw_vers -productVersion 2>/dev/null) ($(sw_vers -buildVersion 2>/dev/null)), $(uname -sr)"
+        ;;
+    *)
+        # Linux and MSYS2 both have /proc. aarch64 Linux has no "model name"
+        # line there, so lscpu's "Model name" (e.g. Neoverse-N2) comes next.
+        # Linux 與 MSYS2 都有 /proc。aarch64 Linux 的 /proc/cpuinfo 沒有 "model name"，
+        # 所以接著用 lscpu 的 "Model name"（例如 Neoverse-N2）。
+        [[ -r /proc/cpuinfo ]] && hw_cpu=$(awk -F': *' '/^model name/ {print $2; exit}' /proc/cpuinfo)
+        if [[ -z $hw_cpu ]] && command -v lscpu >/dev/null; then
+            hw_cpu=$(LC_ALL=C lscpu | awk -F': *' '/^Vendor ID/ {v=$2} /^Model name/ {m=$2} END {print (v != "" && m != "" ? v " " m : v m)}')
+        fi
+        [[ -z $hw_cpu ]] && hw_cpu=${PROCESSOR_IDENTIFIER:-}
+        hw_cores=$(getconf _NPROCESSORS_ONLN 2>/dev/null || nproc 2>/dev/null)
+        if [[ -r /proc/meminfo ]]; then
+            kb=$(awk '/^MemTotal:/ {print $2; exit}' /proc/meminfo)
+            [[ $kb == <-> ]] && hw_mem=$(printf '%.1f' $(( kb / 1048576.0 )))
+        fi
+        hw_model=$(uname -m)
+        if [[ -r /etc/os-release ]]; then
+            hw_os=$(awk -F= '$1 == "PRETTY_NAME" {gsub(/"/, "", $2); print $2; exit}' /etc/os-release)
+        fi
+        hw_os="${hw_os:+$hw_os, }$(uname -sr)"
+        ;;
+esac
+: ${hw_cpu:=unknown} ${hw_cores:=unknown} ${hw_mem:=unknown}
+platform=${CSV2_PLATFORM:-$OSTYPE-$(uname -m)}
+runner=${CSV2_RUNNER:-local}
+[[ -n ${ImageOS:-} ]] && runner="$runner ($ImageOS ${ImageVersion:-})"
+
+# One entry per row, in parallel arrays, for the Markdown table and --record.
+# 每一列一筆，存在平行陣列裡，供 Markdown 表格與 --record 使用。
+typeset -a R_TOOL R_VER R_PAT R_SEC R_LINES R_RATIO
 fail=0
 best=0
+best_grep=0
+
+# add TOOL VERSION PATTERN SECONDS LINES -> appends a row; RATIO from best_grep
+add() {
+    local ratio=-
+    [[ $4 == <->.<-> ]] && (( best_grep > 0 )) && ratio=$(printf '%.2f' $(( $4 / best_grep )))
+    R_TOOL+=("$1"); R_VER+=("$2"); R_PAT+=("$3"); R_SEC+=("$4"); R_LINES+=("$5"); R_RATIO+=("$ratio")
+}
 
 # time_it OUTFILE CMD... -> sets $best (seconds, best of 3)
 time_it() {
@@ -176,38 +247,39 @@ time_it() {
     return 0
 }
 
-# row LABEL PATTERN WANT CMD...
+# row LABEL VERSION PATTERN WANT CMD...
 row() {
-    local label=$1 pat=$2 want=$3; shift 3
+    local label=$1 ver=$2 pat=$3 want=$4; shift 4
     local out=$W/out.txt got verdict
     if ! time_it $out "$@"; then
-        ROWS+=("| $label | \`${pat//|/\\|}\` | failed | - | - |"); fail=1; return
+        add "$label" "$ver" "$pat" failed -; fail=1; return
     fi
     got=$(wc -l < $out); got=${got//[[:space:]]/}
     verdict=$got
     if [[ $want != - && $got != $want ]]; then verdict="$got MISMATCH (grep: $want)"; fail=1; fi
-    ROWS+=("$(printf '| %s | `%s` | %.2f s | %s | %.2fx |' $label ${pat//|/\\|} $best $verdict $(( best / best_grep )))")
+    add "$label" "$ver" "$pat" "$(printf '%.3f' $best)" "$verdict"
 }
 
 lit='status=500'
 rx='status=500|ERROR worker-7 '
+grep_ver=$(grep --version 2>&1 | head -1)
 
 # grep first: its counts are what every other row must equal.
-best_grep=0
 time_it $W/g1.txt grep -F -- $lit $L || exit 1
 want_lit=$(wc -l < $W/g1.txt); want_lit=${want_lit//[[:space:]]/}
 best_grep=$best
-ROWS+=("$(printf '| %s | `%s` | %.2f s | %s | 1.00x |' 'grep -F' $lit $best $want_lit)")
+add 'grep -F' "$grep_ver" "$lit" "$(printf '%.3f' $best)" "$want_lit"
 time_it $W/g2.txt grep -E -- $rx $L || exit 1
 want_rx=$(wc -l < $W/g2.txt); want_rx=${want_rx//[[:space:]]/}
-ROWS+=("$(printf '| %s | `%s` | %.2f s | %s | %.2fx |' 'grep -E' ${rx//|/\\|} $best $want_rx $(( best / best_grep )))")
+add 'grep -E' "$grep_ver" "$rx" "$(printf '%.3f' $best)" "$want_rx"
 
 if command -v rg >/dev/null; then
-    row 'rg -F' $lit $want_lit rg -F --no-filename -- $lit $L
+    row 'rg -F' "$(rg --version 2>&1 | head -1)" "$lit" "$want_lit" rg -F --no-filename -- $lit $L
 fi
 
-row 'csv2 -contains' $lit $want_lit $B -contains $lit -i $L
-row 'csv2 -contains --regex' $rx $want_rx $B -contains $rx --regex -i $L
+csv2_ver=$($B --version 2>&1)
+row 'csv2 -contains' "$csv2_ver" "$lit" "$want_lit" $B -contains $lit -i $L
+row 'csv2 -contains --regex' "$csv2_ver" "$rx" "$want_rx" $B -contains $rx --regex -i $L
 
 # Select-String, timed inside PowerShell. Windows only: pwsh elsewhere is
 # not what anyone means by Select-String.
@@ -219,7 +291,7 @@ if [[ $OSTYPE == (msys|cygwin)* ]]; then
         for kind in simple regex; do
             if [[ $kind == simple ]]; then pat=$lit; flag='-SimpleMatch'; want=$want_lit
             else pat=$rx; flag=''; want=$want_rx; fi
-            # Prints "<best seconds> <match count>". -CaseSensitive: grep is.
+            # Prints "<best seconds> <match count> <PowerShell version>". -CaseSensitive: grep is.
             res=$($ps -NoProfile -NonInteractive -Command "
                 \$best = [double]::MaxValue; \$n = 0
                 foreach (\$i in 1..3) {
@@ -228,33 +300,81 @@ if [[ $OSTYPE == (msys|cygwin)* ]]; then
                     \$sw.Stop()
                     if (\$sw.Elapsed.TotalSeconds -lt \$best) { \$best = \$sw.Elapsed.TotalSeconds }
                 }
-                [Console]::Out.Write(('{0:F2} {1}' -f \$best, \$n))
+                [Console]::Out.Write(('{0:F3} {1} {2}' -f \$best, \$n, \$PSVersionTable.PSVersion))
             " 2> $W/err.txt) || res=''
             label="Select-String${flag:+ $flag}"
-            if [[ $res != <->.<->' '<-> ]]; then
-                ROWS+=("| $label | \`${pat//|/\\|}\` | failed: $(head -c 200 $W/err.txt | tr '\n|' '  ') | - | - |"); fail=1
+            parts=(${=res})
+            if (( ${#parts} != 3 )) || [[ $parts[1] != <->.<-> || $parts[2] != <-> ]]; then
+                add "$label" PowerShell "$pat" "failed: $(head -c 200 $W/err.txt | tr '\n|' '  ')" -; fail=1
                 continue
             fi
-            t=${res% *}; got=${res#* }
-            verdict=$got
-            if [[ $got != $want ]]; then verdict="$got MISMATCH (grep: $want)"; fail=1; fi
-            ROWS+=("$(printf '| %s | `%s` | %.2f s | %s | %.2fx |' $label ${pat//|/\\|} $t $verdict $(( t / best_grep )))")
+            verdict=$parts[2]
+            if [[ $parts[2] != $want ]]; then verdict="$parts[2] MISMATCH (grep: $want)"; fail=1; fi
+            add "$label" "PowerShell $parts[3]" "$pat" "$parts[1]" "$verdict"
         done
     else
-        ROWS+=("| Select-String | - | no pwsh or powershell.exe on PATH | - | - |")
+        add Select-String - - 'no pwsh or powershell.exe on PATH' -
     fi
 fi
 
 {
-    print -r -- "### Search speed: csv2 vs grep ($OSTYPE, $(uname -m))"
+    print -r -- "### Search speed: csv2 vs grep ($platform)"
     print -r -- ""
-    print -r -- "${N} lines, ${size_mb} MB, ${SOURCE}, best of 3 wall-clock runs. $($B --version 2>&1). $(grep --version 2>&1 | head -1)."
+    print -r -- "${N} lines, ${size_mb} MB, ${SOURCE}, best of 3 wall-clock runs."
+    print -r -- ""
+    print -r -- "- runner: $runner"
+    print -r -- "- CPU: $hw_cpu, $hw_cores logical cores, $hw_mem GiB memory ($hw_model)"
+    print -r -- "- OS: $hw_os"
+    print -r -- "- csv2: $csv2_ver; grep: $grep_ver"
+    print -r -- ""
     print -r -- "A record, not a test: shared runners are noisy, so read the ratio column."
     print -r -- ""
     print -r -- "| tool | pattern | time | matching lines | vs grep -F |"
     print -r -- "|---|---|---|---|---|"
-    print -rl -- $ROWS
+    for (( i = 1; i <= ${#R_TOOL}; i++ )); do
+        t=${R_SEC[i]}
+        [[ $t == <->.<-> ]] && t=$(printf '%.2f s' $t)
+        r=${R_RATIO[i]}; [[ $r != - ]] && r="${r}x"
+        print -r -- "| ${R_TOOL[i]} | \`${R_PAT[i]//|/\\|}\` | $t | ${R_LINES[i]} | $r |"
+    done
     print -r -- ""
 } | tee -a ${GITHUB_STEP_SUMMARY:-/dev/null}
+
+# --record: written through csv2 into a copy, moved over the target only
+# when every cell is in, as perf_record.zsh does. On MSYS2 the csv2 calls run
+# with argument conversion off and native paths: a value such as
+# "csv2 0.2.5 (v0.2.5 / 1a2b3c4d)" must reach the file as it is.
+# --record：經 csv2 寫進複本，所有儲存格都寫完才移過去取代目標，與 perf_record.zsh 相同。
+# 在 MSYS2 上，csv2 的呼叫關閉引數轉換並使用原生路徑："csv2 0.2.5 (v0.2.5 / 1a2b3c4d)" 這樣的
+# 值必須原樣寫進檔案。
+if [[ -n $RECORD ]]; then
+    native() { if [[ $OSTYPE == (msys|cygwin)* ]]; then cygpath -w $1; else print -r -- $1; fi }
+    c2() { MSYS2_ARG_CONV_EXCL='*' $B "$@" }
+    T=$W/record.csv2
+    Tn=$(native $T)
+    if [[ -f $RECORD ]]; then
+        cp -- $RECORD $T || exit 1
+    else
+        c2 -create 'platform,commit,ci_run,recorded_utc,runner,model,cpu,logical_cores,memory_gib,os,tool,tool_version,pattern,seconds,matching_lines,vs_grep_F' \
+            '平台,commit,CI執行,記錄時間UTC,runner,機型,CPU,邏輯核心數,記憶體GiB,作業系統,工具,工具版本,樣式,秒數,命中行數,相對grep -F' -o $Tn || exit 1
+    fi
+    commit=${GITHUB_SHA:-$(git -C $HERE rev-parse HEAD 2>/dev/null)}
+    run=${GITHUB_RUN_ID:-local}
+    now=$(TZ=UTC strftime '%Y-%m-%dT%H:%M:%SZ' $EPOCHSECONDS)
+    for (( i = 1; i <= ${#R_TOOL}; i++ )); do
+        c2 -append 'x,x,x,x,x,x,x,x,x,x,x,x,x,x,x,x' -i $Tn --in-place || exit 1
+        n=$(c2 -count -i $Tn) || exit 1
+        c=1
+        # Quoted: an empty value would otherwise vanish and shift the cells.
+        # `--` before each value: a value may start with `-`.
+        for v in "$platform" "${commit[1,8]}" "$run" "$now" "$runner" "$hw_model" "$hw_cpu" "$hw_cores" "$hw_mem" "$hw_os" \
+                 "${R_TOOL[i]}" "${R_VER[i]}" "${R_PAT[i]}" "${R_SEC[i]}" "${R_LINES[i]}" "${R_RATIO[i]}"; do
+            c2 -update $n:$c -- "$v" -i $Tn --in-place || exit 1
+            (( c++ ))
+        done
+    done
+    mv -f -- $T $RECORD || exit 1
+    chmod 644 $RECORD
+fi
 
 exit $fail

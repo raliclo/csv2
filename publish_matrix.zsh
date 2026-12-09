@@ -206,10 +206,27 @@ cp -- $want "$DIST/"
 say "  downloaded into dist/ / 已下載到 dist/："
 for plat in $PLATFORMS; do say "    csv2-$VERSION-$plat.tar.zst"; done
 
+# The search-speed records of the same run, for verifications/ci_speed_log.csv2.
+# Not release assets (publish.zsh uploads csv2-$VERSION-*.tar.zst only), and
+# a missing one does not stop the release: that CI step is continue-on-error.
+# 同一次執行的搜尋速度紀錄，供 verifications/ci_speed_log.csv2 使用。它們不是 release asset
+# （publish.zsh 只上傳 csv2-$VERSION-*.tar.zst），缺了也不擋發布：那個 CI 步驟是 continue-on-error。
+typeset -a SPEED
+for plat in $PLATFORMS; do
+    f=("$tmp"/search-speed-$plat/search_speed-$plat.csv2(N))
+    if (( ${#f} == 1 )); then
+        cp -- $f[1] "$DIST/search_speed-$VERSION-$plat.csv2"
+        SPEED+=("$DIST/search_speed-$VERSION-$plat.csv2")
+    else
+        say "  no search-speed record for $plat in this run / 這次執行沒有 $plat 的搜尋速度紀錄"
+    fi
+done
+
 if [[ $MODE == fetch ]]; then
     say ""
     say "next / 下一步：./publish.zsh $VERSION            (dry run / 試跑)"
     say "               ./publish.zsh $VERSION --publish"
+    if (( ${#SPEED} )); then say "               zsh verifications/ci_speed_merge.zsh dist/search_speed-$VERSION-*.csv2"; fi
     exit 0
 fi
 
@@ -221,5 +238,18 @@ fi
 # and every publish left ~64M behind (ST).
 # 不用 `exec`：exec 會取代這個 shell，清掉 $tmp 的 EXIT trap 因此從未執行，每次發布都留下約 64M（ST）。
 say ""
-./publish.zsh "$VERSION" --publish
-exit $?
+./publish.zsh "$VERSION" --publish || exit $?
+
+# After publish.zsh, not before: it refuses a dirty tree, and the merge
+# changes verifications/ci_speed_log.csv2. A failed merge is reported but
+# does not undo a release that is already public.
+# 在 publish.zsh 之後而不是之前：它拒絕不乾淨的工作樹，而合併會改動
+# verifications/ci_speed_log.csv2。合併失敗只會回報，不會撤回已經公開的 release。
+if (( ${#SPEED} )); then
+    if zsh ./verifications/ci_speed_merge.zsh $SPEED; then
+        say "commit verifications/ci_speed_log.csv2 with Formula/ and scoop/ / 請將 verifications/ci_speed_log.csv2 與 Formula/、scoop/ 一起提交"
+    else
+        print -u2 -- "ci_speed_merge.zsh failed; the records are in dist/search_speed-$VERSION-*.csv2 / ci_speed_merge.zsh 失敗；紀錄在 dist/search_speed-$VERSION-*.csv2"
+    fi
+fi
+exit 0
