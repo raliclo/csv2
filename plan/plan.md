@@ -4196,6 +4196,72 @@ CI 上逐平台記錄。）速度差在紀錄解析器，不是這個階段的�
 - [x] `--regex` without `-contains`, and with `--normalize`, are refused (T371l–m)
 - [x] the parallel path gives the single-threaded output byte for byte (T371n)
 
+## Phase 16: search speed, after reading ugrep / 第 16 階段：讀過 ugrep 之後的搜尋速度
+
+**Why.** On the `sample_data` log (212 MB, 2,000,000 lines, `.lines`, one
+thread, M4) `cat` takes 0.17 s, `-count` 3.69 s, `-contains` 4.04 s and
+`--regex` 4.75-5.23 s; ugrep takes 0.03 s. Reading `Vendor/ugrep` (v7.8.5)
+showed where its speed comes from: it searches the whole buffer and parses
+nothing around a non-hit. csv2's time is about 90% the record parser, and
+`sample` puts ~45% of that in `swift_beginAccess`/`swift_endAccess`, because
+`RecordParser.consume`/`appendDataByte` touch class properties once per
+byte. A scratch build with `-enforce-exclusivity=unchecked` halved every
+operation (`-count` 1.62 s, `-contains` 2.09 s, `--regex` 3.28 s).
+**為什麼。** 在 `sample_data` 的 log 上（212 MB、2,000,000 行、`.lines`、單執行緒、M4），`cat` 0.17 秒、
+`-count` 3.69 秒、`-contains` 4.04 秒、`--regex` 4.75–5.23 秒；ugrep 0.03 秒。讀 `Vendor/ugrep`（v7.8.5）
+看出它快在哪：搜尋整個緩衝區，沒命中的地方什麼都不解析。csv2 的時間約 90% 在紀錄解析器，而 `sample`
+顯示其中約 45% 是 `swift_beginAccess`／`swift_endAccess`——`RecordParser.consume`／`appendDataByte` 每個位元組
+都存取類別屬性。以 `-enforce-exclusivity=unchecked` 做的暫存建置讓每個操作都快了一倍（`-count` 1.62 秒、
+`-contains` 2.09 秒、`--regex` 3.28 秒）。
+
+**Three steps, each measured and tagged.** `verifications/perf_record.zsh
+TAG` appends one machine's timings to `verifications/perf_log.csv2`, on the
+`sample_data` asset (sha256-pinned), refusing a row whose match count
+differs from the pinned one. Each step ends with a `perf-*` tag on the
+commit measured, so anyone can rebuild that tag and re-time it. Compare rows
+with the same `cpu` only.
+**三步，每一步都量測並打 tag。** `verifications/perf_record.zsh TAG` 把一台機器的計時附加到
+`verifications/perf_log.csv2`，資料是 `sample_data` asset（以 sha256 釘住），命中數與釘住的值不同時一列都不寫。
+每一步結束時在被量的 commit 上打一個 `perf-*` tag，任何人都能重建那個 tag 再量一次。只比較 `cpu` 相同的列。
+
+- **A. Parser hot loop** (`perf-A`). Keep `RecordParser`'s per-byte state in
+  locals inside `feed()` and write it back once per call; append a run of
+  plain bytes with one `append(contentsOf:)` instead of byte by byte. The
+  parser's behaviour must not change: same records, same faults, same
+  offsets and line numbers.
+  **A. 解析器熱迴圈**（`perf-A`）。把 `RecordParser` 逐位元組的狀態放進 `feed()` 內的區域變數，每次呼叫結束時
+  寫回一次；一段普通位元組以一次 `append(contentsOf:)` 加入，而不是逐位元組。解析器的行為不得改變：同樣的紀錄、
+  同樣的錯誤、同樣的位移與行號。
+- **B. Byte prefilter for `-contains`** (`perf-B`), ugrep's main idea: on
+  inputs where a record is one line (`.lines`, `.csv2`), find the needle in
+  the raw bytes and parse only the lines that hold it; count the lines in
+  between in bulk. A needle holding `"`, `,`, `\`, CR or LF takes the
+  existing path, since its raw spelling can differ from the cell's.
+  **B. `-contains` 的位元組預篩**（`perf-B`），也就是 ugrep 的主要做法：在一筆就是一行的輸入上（`.lines`、
+  `.csv2`），先在原始位元組裡找 needle，只解析含有它的那幾行；中間的行數批次計算。含 `"`、`,`、`\`、CR 或 LF
+  的 needle 走原本的路徑，因為它在原始位元組裡的寫法可能與儲存格的值不同。
+- **C. Literal prefilter for `--regex`** (`perf-C`): when every alternative
+  of the pattern is a plain literal, prefilter on those literals as in B
+  and run `NSRegularExpression` only on candidate lines; any other pattern
+  takes the existing path.
+  **C. `--regex` 的字面預篩**（`perf-C`）：樣式的每個分支都是純字面字串時，像 B 一樣以那些字面字串預篩，
+  只在候選行上執行 `NSRegularExpression`；其他樣式走原本的路徑。
+
+**Rejected / 否決：**
+- Shipping `-enforce-exclusivity=unchecked`: it turns an exclusivity bug
+  into undefined behaviour instead of a trap. A reaches the same gain by
+  keeping the state in locals, where the checks do not apply.
+  以 `-enforce-exclusivity=unchecked` 出貨：它把獨佔違規從「中止」變成未定義行為。A 把狀態放進區域變數，
+  那裡不需要這些檢查，同樣拿得到收益。
+- Linking ugrep / RE-flex: a C++ dependency in a Foundation-only build on
+  three operating systems, for the smaller part of the time.
+  連結 ugrep／RE-flex：在三個作業系統上只用 Foundation 的建置裡加入 C++ 相依，處理的卻是較小的那部分時間。
+
+- [ ] baseline recorded on M4 (`perf-baseline`)
+- [ ] A: the parser keeps the suite at 0 FAIL on macOS, Linux guest and CI, and `perf-A` is recorded
+- [ ] B: prefiltered output equals the full parse byte for byte, including record numbers after a hit-free stretch and needles that must take the old path; `perf-B` recorded
+- [ ] C: prefiltered `--regex` equals the unfiltered output byte for byte; non-literal patterns take the old path; `perf-C` recorded
+
 ## 待決問題
 
 1. ~~submodule 掛在哪裡~~ —— 已定：`sos/csv2`。
