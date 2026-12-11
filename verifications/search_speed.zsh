@@ -1,9 +1,10 @@
 #!/usr/bin/env zsh
 # =====================================================================
-#  search_speed.zsh — csv2 -contains against grep (and Select-String on
-#  Windows) on one plain-text log, as a RECORD, not a test
-#  search_speed.zsh — 在同一份純文字 log 上比較 csv2 -contains 與 grep
-#  （Windows 上另加 Select-String），這是**紀錄**，不是測試
+#  search_speed.zsh — csv2 -contains and ten --regex shapes against grep
+#  and rg (and Select-String on Windows) on one plain-text log, as a
+#  RECORD, not a test
+#  search_speed.zsh — 在同一份純文字 log 上比較 csv2 -contains 與十種 --regex
+#  形狀對 grep、rg（Windows 上另加 Select-String），這是**紀錄**，不是測試
 #
 #    zsh verifications/search_speed.zsh [CSV2] [LINES]
 #
@@ -29,10 +30,11 @@
 #     每列取 3 次中最快的一次；輸出寫進**檔案**。GNU grep 發現 stdout 是 /dev/null 時，
 #     找到第一筆就停，曾經讓它看起來快了 10 倍。
 #   - every row must report the same number of matching lines as grep for
-#     the same pattern, or the row says MISMATCH and the script exits 1: a
-#     fast wrong answer is not a speed.
-#     每一列回報的命中行數必須與同一模式下的 grep 相同，否則該列標 MISMATCH、腳本以 1
-#     結束：快但錯的答案不算速度。
+#     the same search, and csv2 and rg rows the very same lines, or the row
+#     says MISMATCH and the script exits 1: a fast wrong answer is not a
+#     speed. (Select-String only counts; see ss_row.)
+#     每一列回報的命中行數必須與同一個搜尋下的 grep 相同，csv2 與 rg 的列還必須是同樣的那幾行，
+#     否則該列標 MISMATCH、腳本以 1 結束：快但錯的答案不算速度。（Select-String 只計數，見 ss_row。）
 #   - Select-String is timed INSIDE PowerShell (Stopwatch), so the ~0.5 s
 #     PowerShell start-up is not charged to it; the csv2 and grep rows do
 #     include their own process start, which is milliseconds.
@@ -218,16 +220,24 @@ runner=${CSV2_RUNNER:-local}
 
 # One entry per row, in parallel arrays, for the Markdown table and --record.
 # 每一列一筆，存在平行陣列裡，供 Markdown 表格與 --record 使用。
-typeset -a R_TOOL R_VER R_PAT R_SEC R_LINES R_RATIO
+typeset -a R_TOOL R_VER R_PAT R_SEC R_LINES R_RATIO R_CASE R_CRATIO
 fail=0
 best=0
 best_grep=0
+case_grep=0
+CUR_CASE=
 
-# add TOOL VERSION PATTERN SECONDS LINES -> appends a row; RATIO from best_grep
+# add TOOL VERSION PATTERN SECONDS LINES -> appends a row under $CUR_CASE;
+# RATIO is against grep -F (as ci_speed_log.csv2 has always recorded it),
+# CRATIO against grep on the same case.
+# add 工具 版本 樣式 秒數 行數 -> 在 $CUR_CASE 之下附加一列；RATIO 相對 grep -F（ci_speed_log.csv2
+# 一直是這樣記的），CRATIO 相對同一組的 grep。
 add() {
-    local ratio=-
+    local ratio=- cratio=-
     [[ $4 == <->.<-> ]] && (( best_grep > 0 )) && ratio=$(printf '%.2f' $(( $4 / best_grep )))
+    [[ $4 == <->.<-> ]] && (( case_grep > 0 )) && cratio=$(printf '%.2f' $(( $4 / case_grep )))
     R_TOOL+=("$1"); R_VER+=("$2"); R_PAT+=("$3"); R_SEC+=("$4"); R_LINES+=("$5"); R_RATIO+=("$ratio")
+    R_CASE+=("$CUR_CASE"); R_CRATIO+=("$cratio")
 }
 
 # time_it OUTFILE CMD... -> sets $best (seconds, best of 3)
@@ -259,66 +269,133 @@ row() {
     fi
     got=$(wc -l < $out); got=${got//[[:space:]]/}
     verdict=$got
-    if [[ $want != - && $got != $want ]]; then verdict="$got MISMATCH (grep: $want)"; fail=1; fi
+    if [[ $want != - && $got != $want ]]; then verdict="$got MISMATCH (grep: $want)"; fail=1
+    elif [[ -n $REF ]] && ! same_text $label $out; then verdict="$got MISMATCH (lines differ from grep's)"; fail=1; fi
     add "$label" "$ver" "$pat" "$(printf '%.3f' $best)" "$verdict"
 }
 
-lit='status=500'
-rx='status=500|ERROR worker-7 '
-grep_ver=$(grep --version 2>&1 | head -1)
+# same_text LABEL OUT -> whether OUT holds the very lines grep printed ($REF),
+# not merely as many. A count alone lets a tool that prints the right number
+# of wrong lines agree; raliclo/ugrep's bench compares the bytes for the same
+# reason. csv2 prints "record:field<TAB>field count<TAB>line", so its third
+# field on is the line; rg prints grep's text as is.
+# same_text 標籤 輸出 -> 輸出裡是不是 grep 印的（$REF）那**幾行**，而不只是行數相同。只比行數，一個印
+# 出正確行數、內容卻錯的工具也會被當成一致；raliclo/ugrep 的基準測試基於同樣理由比對位元組。csv2 印的是
+# 「紀錄:欄位<TAB>欄數<TAB>該行」，所以第三欄起是那一行；rg 原樣印出 grep 的文字。
+same_text() {
+    # CR dropped on both sides: on Windows a native tool may end lines CRLF.
+    # 兩邊都去掉 CR：Windows 上原生工具可能以 CRLF 結束每行。
+    if [[ $1 == csv2* ]]; then cut -f3- -- $2 | tr -d '\r' | cmp -s - <(tr -d '\r' < $REF)
+    else tr -d '\r' < $2 | cmp -s - <(tr -d '\r' < $REF); fi
+}
 
-# grep first: its counts are what every other row must equal.
+lit='status=500'
+grep_ver=$(grep --version 2>&1 | head -1)
+csv2_ver=$($B --version 2>&1)
+rg_ver=''
+command -v rg >/dev/null && rg_ver=$(rg --version 2>&1 | head -1)
+# Select-String on Windows only: pwsh elsewhere is not what anyone means by it.
+# Select-String 只在 Windows 上：其他平台的 pwsh 不是大家說的那個。
+ps='' wl=''
+if [[ $OSTYPE == (msys|cygwin)* ]]; then
+    ps=$(command -v pwsh || command -v powershell.exe || true)
+    wl=$(cygpath -w $L)
+fi
+
+# ss_row LABEL PATTERN FLAG WANT -- Select-String, timed INSIDE PowerShell
+# (best of 3 by Stopwatch, counted with Measure-Object), so neither pwsh's
+# start-up nor its per-line console output is charged to it: that output is
+# about 35 us a line on a GitHub Windows runner and measures the host, not
+# the search (raliclo/ugrep fork-bench, run 48717869255). -CaseSensitive
+# because grep is; an inline (?i) still turns case off. Argument conversion
+# is off for pwsh: the path is already native, and a pattern must arrive as
+# written.
+# ss_row 標籤 樣式 旗標 預期 —— Select-String 在 PowerShell **內部**計時（Stopwatch 取 3 次最佳，
+# 以 Measure-Object 計數），所以 pwsh 的啟動與它逐行輸出到 console 的時間都不算在它頭上：那段輸出
+# 在 GitHub Windows runner 上每行約 35 微秒，量到的是 host 而不是搜尋（raliclo/ugrep fork-bench，
+# run 48717869255）。加 -CaseSensitive 是因為 grep 區分大小寫；樣式裡的 (?i) 仍會關掉它。pwsh 的
+# 引數轉換關閉：路徑已是原生格式，樣式必須原樣送達。
+ss_row() {
+    local label=$1 pat=$2 flag=$3 want=$4 res verdict
+    local -a parts
+    res=$(MSYS2_ARG_CONV_EXCL='*' $ps -NoProfile -NonInteractive -Command "
+        \$best = [double]::MaxValue; \$n = 0
+        foreach (\$i in 1..3) {
+            \$sw = [Diagnostics.Stopwatch]::StartNew()
+            \$n = (Select-String -LiteralPath '$wl' -Pattern '$pat' $flag -CaseSensitive | Measure-Object).Count
+            \$sw.Stop()
+            if (\$sw.Elapsed.TotalSeconds -lt \$best) { \$best = \$sw.Elapsed.TotalSeconds }
+        }
+        [Console]::Out.Write(('{0:F3} {1} {2}' -f \$best, \$n, \$PSVersionTable.PSVersion))
+    " 2> $W/err.txt) || res=''
+    parts=(${=res})
+    if (( ${#parts} != 3 )) || [[ $parts[1] != <->.<-> || $parts[2] != <-> ]]; then
+        add "$label" PowerShell "$pat" "failed: $(head -c 200 $W/err.txt | tr '\n|' '  ')" -; fail=1
+        return
+    fi
+    verdict=$parts[2]
+    if [[ $parts[2] != $want ]]; then verdict="$parts[2] MISMATCH (grep: $want)"; fail=1; fi
+    add "$label" "PowerShell $parts[3]" "$pat" "$parts[1]" "$verdict"
+}
+
+# The plain substring first. grep runs first in every case: its count is what
+# every other row of that case must equal.
+# 先量一般子字串。每一組都先跑 grep：它的命中數是同一組其他列必須相等的值。
+CUR_CASE='literal'
 time_it $W/g1.txt grep -F -- $lit $L || exit 1
 want_lit=$(wc -l < $W/g1.txt); want_lit=${want_lit//[[:space:]]/}
 best_grep=$best
+case_grep=$best
 add 'grep -F' "$grep_ver" "$lit" "$(printf '%.3f' $best)" "$want_lit"
-time_it $W/g2.txt grep -E -- $rx $L || exit 1
-want_rx=$(wc -l < $W/g2.txt); want_rx=${want_rx//[[:space:]]/}
-add 'grep -E' "$grep_ver" "$rx" "$(printf '%.3f' $best)" "$want_rx"
-
-if command -v rg >/dev/null; then
-    row 'rg -F' "$(rg --version 2>&1 | head -1)" "$lit" "$want_lit" rg -F --no-filename -- $lit $L
-fi
-
-csv2_ver=$($B --version 2>&1)
+REF=$W/g1.txt
+[[ -n $rg_ver ]] && row 'rg -F' "$rg_ver" "$lit" "$want_lit" rg -F --no-filename -- $lit $L
 row 'csv2 -contains' "$csv2_ver" "$lit" "$want_lit" $B -contains $lit -i $L
-row 'csv2 -contains --regex' "$csv2_ver" "$rx" "$want_rx" $B -contains $rx --regex -i $L
+[[ -n $ps ]] && ss_row 'Select-String -SimpleMatch' "$lit" -SimpleMatch "$want_lit"
 
-# Select-String, timed inside PowerShell. Windows only: pwsh elsewhere is
-# not what anyone means by Select-String.
-# Select-String，在 PowerShell 內部計時。只在 Windows 上：其他平台的 pwsh 不是大家說的那個。
-if [[ $OSTYPE == (msys|cygwin)* ]]; then
-    ps=$(command -v pwsh || command -v powershell.exe || true)
-    if [[ -n $ps ]]; then
-        wl=$(cygpath -w $L)
-        for kind in simple regex; do
-            if [[ $kind == simple ]]; then pat=$lit; flag='-SimpleMatch'; want=$want_lit
-            else pat=$rx; flag=''; want=$want_rx; fi
-            # Prints "<best seconds> <match count> <PowerShell version>". -CaseSensitive: grep is.
-            res=$($ps -NoProfile -NonInteractive -Command "
-                \$best = [double]::MaxValue; \$n = 0
-                foreach (\$i in 1..3) {
-                    \$sw = [Diagnostics.Stopwatch]::StartNew()
-                    \$n = (Select-String -LiteralPath '$wl' -Pattern '$pat' $flag -CaseSensitive | Measure-Object).Count
-                    \$sw.Stop()
-                    if (\$sw.Elapsed.TotalSeconds -lt \$best) { \$best = \$sw.Elapsed.TotalSeconds }
-                }
-                [Console]::Out.Write(('{0:F3} {1} {2}' -f \$best, \$n, \$PSVersionTable.PSVersion))
-            " 2> $W/err.txt) || res=''
-            label="Select-String${flag:+ $flag}"
-            parts=(${=res})
-            if (( ${#parts} != 3 )) || [[ $parts[1] != <->.<-> || $parts[2] != <-> ]]; then
-                add "$label" PowerShell "$pat" "failed: $(head -c 200 $W/err.txt | tr '\n|' '  ')" -; fail=1
-                continue
-            fi
-            verdict=$parts[2]
-            if [[ $parts[2] != $want ]]; then verdict="$parts[2] MISMATCH (grep: $want)"; fail=1; fi
-            add "$label" "PowerShell $parts[3]" "$pat" "$parts[1]" "$verdict"
-        done
-    else
-        add Select-String - - 'no pwsh or powershell.exe on PATH' -
+# The --regex cases, laid out as raliclo/ugrep's fork/bench/bench.py lays out
+# its CASES: each search is written once per syntax, and every tool must
+# print the same number of lines. Four fields a case: label, the pattern as
+# ICU reads it (csv2; .NET reads these the same way, so Select-String gets
+# it too), then grep's flags and grep's pattern -- rg takes grep's without
+# -E. `\b...\b` and `(?i)` are not POSIX ERE, so grep gets -w and -i for
+# them. The shapes cover what csv2's literal prefilter (Phase 16 C) takes
+# and what it declines -- a class, a quantifier, an anchor, `\b`, `(?i)` --
+# so each platform records how far the declined ones are from grep.
+# The first is the alternation this script has always timed; its rows keep
+# their labels, so ci_speed_log.csv2 stays comparable across releases.
+# --regex 的各組，排法照 raliclo/ugrep 的 fork/bench/bench.py 排它的 CASES：同一個搜尋依每種語法各寫
+# 一次，每個工具印出的行數必須相同。每組四欄：標籤、ICU 讀法的樣式（csv2；.NET 對這些的讀法相同，
+# 所以 Select-String 也用它）、grep 的旗標與 grep 的樣式——rg 用 grep 的那份、去掉 -E。`\b...\b` 與
+# `(?i)` 不是 POSIX ERE，所以 grep 對它們用 -w 與 -i。這些形狀涵蓋 csv2 的字面預篩（第 16 階段 C）
+# 接受的與放棄的——字元類別、量詞、錨點、`\b`、`(?i)`——讓每個平台都記下放棄的那些離 grep 多遠。
+# 第一組是本腳本一直在量的交替；它的列保留原標籤，ci_speed_log.csv2 跨版本仍可比較。
+CASES=(
+    'alternation'      'status=500|ERROR worker-7 '  '-E'     'status=500|ERROR worker-7 '
+    'class'            'status=5[0-9][0-9]'          '-E'     'status=5[0-9][0-9]'
+    'class and plus'   'item/[0-9]+ status=500'      '-E'     'item/[0-9]+ status=500'
+    'interval'         'id=[0-9]{6}9 '               '-E'     'id=[0-9]{6}9 '
+    'anchor'           '^2026-12-09T00:00:0'         '-E'     '^2026-12-09T00:00:0'
+    'word'             '\bid=12345\b'                '-w -F'  'id=12345'
+    'ignore case'      '(?i)STATUS=500'              '-i -F'  'STATUS=500'
+    'dot star'         'worker-3 .*status=500'       '-E'     'worker-3 .*status=500'
+    'frequent'         'ERROR worker-[0-9] '         '-E'     'ERROR worker-[0-9] '
+    'no match'         'zzqx[0-9]'                   '-E'     'zzqx[0-9]'
+)
+typeset -a gf
+for (( k = 1; k <= ${#CASES}; k += 4 )); do
+    CUR_CASE=$CASES[k]; icu=$CASES[k+1]; gf=(${=CASES[k+2]}); gp=$CASES[k+3]
+    if ! time_it $W/g.txt grep $gf -- $gp $L; then
+        case_grep=0; REF=''; add "grep ${gf[*]}" "$grep_ver" "$gp" failed -; fail=1; continue
     fi
-fi
+    want=$(wc -l < $W/g.txt); want=${want//[[:space:]]/}
+    REF=$W/g.txt
+    case_grep=$best
+    add "grep ${gf[*]}" "$grep_ver" "$gp" "$(printf '%.3f' $best)" "$want"
+    [[ -n $rg_ver ]] && row "rg${${gf:#-E}:+ ${${gf:#-E}[*]}}" "$rg_ver" "$gp" "$want" rg ${gf:#-E} --no-filename -- $gp $L
+    row 'csv2 -contains --regex' "$csv2_ver" "$icu" "$want" $B -contains $icu --regex -i $L
+    [[ -n $ps ]] && ss_row 'Select-String' "$icu" '' "$want"
+done
+[[ $OSTYPE == (msys|cygwin)* && -z $ps ]] && add Select-String - - 'no pwsh or powershell.exe on PATH' -
 
 {
     print -r -- "### Search speed: csv2 vs grep ($platform)"
@@ -332,13 +409,14 @@ fi
     print -r -- ""
     print -r -- "A record, not a test: shared runners are noisy, so read the ratio column."
     print -r -- ""
-    print -r -- "| tool | pattern | time | matching lines | vs grep -F |"
-    print -r -- "|---|---|---|---|---|"
+    print -r -- "| case | tool | pattern | time | matching lines | vs grep -F | vs grep, same case |"
+    print -r -- "|---|---|---|---|---|---|---|"
     for (( i = 1; i <= ${#R_TOOL}; i++ )); do
         t=${R_SEC[i]}
         [[ $t == <->.<-> ]] && t=$(printf '%.2f s' $t)
         r=${R_RATIO[i]}; [[ $r != - ]] && r="${r}x"
-        print -r -- "| ${R_TOOL[i]} | \`${R_PAT[i]//|/\\|}\` | $t | ${R_LINES[i]} | $r |"
+        cr=${R_CRATIO[i]}; [[ $cr != - ]] && cr="${cr}x"
+        print -r -- "| ${R_CASE[i]} | ${R_TOOL[i]} | \`${R_PAT[i]//|/\\|}\` | $t | ${R_LINES[i]} | $r | $cr |"
     done
     print -r -- ""
 } | tee -a ${GITHUB_STEP_SUMMARY:-/dev/null}

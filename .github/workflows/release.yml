@@ -439,6 +439,37 @@ jobs:
             dist/*.tar.zst.sha256
           if-no-files-found: error
 
+  # Every platform's search-speed table on one page, as raliclo/ugrep's
+  # fork-bench report job does: each build job's summary holds only its own
+  # platform, and the regex cases are read across platforms. A record, never
+  # a gate: nothing waits on this job, and publish does not need it.
+  # 把每個平台的搜尋速度表放在同一頁，做法同 raliclo/ugrep fork-bench 的 report 工作：每個建置工作的
+  # summary 只有自己的平台，而 regex 各組要跨平台對照著讀。這是紀錄、不是關卡：沒有東西等它，publish
+  # 也不依賴它。
+  speed-report:
+    if: ${{ !cancelled() }}
+    needs: build
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          pattern: search-speed-*
+          path: speed
+      - name: Search speed, all platforms / 搜尋速度（所有平台）
+        run: |
+          set -euo pipefail
+          {
+            echo "# Search speed, all platforms (${GITHUB_SHA::12})"
+            echo
+            found=0
+            for f in speed/search-speed-*/search_speed.log; do
+              [ -f "$f" ] || continue
+              found=1
+              cat "$f"; echo
+            done
+            [ "$found" = 1 ] || echo "No platform uploaded a search_speed.log."
+          } >> "$GITHUB_STEP_SUMMARY"
+
   # publish.zsh, the one publisher, run against the eight archives just built.
   # publish.zsh——唯一的發布者——對剛建好的八份封存執行。
   publish:
