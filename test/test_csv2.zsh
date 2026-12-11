@@ -19897,6 +19897,55 @@ done
 (( ${#_t377_fail} == 0 )) && ok "T377 13 --regex shapes give the written counts / 13 個 --regex 樣式得到寫明的計數" \
     || bad "T377 ${(j:; :)_t377_fail} / 如上"
 
+echo "--- T378: --regex on ugrep #573 and mid-line ^ shapes, same counts on every platform / T378：ugrep #573 與行中 ^ 的樣式，--regex 在每個平台計數相同 ---"
+# A third ugrep 7.8.5 difference, found while checking T377: `ugrep -E 'a^b'`
+# matches "ab", because its matcher tests ^ against where the match started.
+# Upstream #573 reports the same family (^ inside an alternation dropped, and
+# a lookback set too small for `[^a]?abcd`). These are its 16 shapes and three
+# mid-line ^ ones. Counts were checked against BSD grep -E on M4; csv2 gave the
+# same 19 on M4 and on an aarch64 Linux build of 07013bc, where brew ugrep 7.8.5
+# got 11 of them wrong. Written here, not taken from grep, as in T377.
+# ugrep 7.8.5 的第三個差異，在檢查 T377 時發現：`ugrep -E 'a^b'` 會比對到 "ab"，因為它的 matcher
+# 以比對起點判斷 ^。上游 #573 回報的是同一類（alternation 裡的 ^ 被丟掉，以及 `[^a]?abcd` 的 lookback
+# 集合太小）。這裡是它的 16 個形狀加上 3 個行中 ^ 的形狀。計數在 M4 上以 BSD grep -E 核對過；csv2 在 M4
+# 與 07013bc 的 aarch64 Linux 建置上得到相同的 19 個，brew 的 ugrep 7.8.5 錯了其中 11 個。與 T377 相同，
+# 寫死在這裡而不取自 grep。
+printf '%s\n' 'fail 1' 'x; fail 2' 'foo' > $TMP/t378_1
+printf '%s\n' '5798-72bbf60eb5b8.json' > $TMP/t378_2
+printf '%s\n' 'x fail' 'fail' > $TMP/t378_3
+printf '%s\n' 'abcdefghij' 'x abcdefghij' > $TMP/t378_4
+printf '%s\n' '5798' 'x5798' 'a 5798' > $TMP/t378_5
+printf '%s\n' 'foo Hello' 'Hello' 'x Hello x' > $TMP/t378_6
+printf '%s\n' 'ab' 'a^b' 'b' > $TMP/t378_7
+_t378_fail=()
+# FILE<TAB>PATTERN<TAB>WANT
+while IFS=$'\t' read -r _t378_f _t378_p _t378_w; do
+    _t378_g=$("$CSV2" -contains "$_t378_p" --regex --filter -i $TMP/t378_$_t378_f 2>&1 | wc -l | tr -d ' ')
+    [[ $_t378_g == $_t378_w ]] || _t378_fail+=("'$_t378_p' got $_t378_g want $_t378_w")
+done <<'T378'
+1	(^|a|b)fail	1
+1	(a|^|b)fail	1
+1	(a|b|^)fail	1
+1	(a|b|c|^)fail	1
+1	(a|b|^|c)fail	1
+1	(;|&&|^)fail	1
+2	(^|x)5798	1
+2	(^|[^0-9])5798	1
+2	([^0-9]|^)5798	1
+3	fail(a|b|$)	2
+4	[^a]?abcd	2
+5	[^0-9]?5798	3
+6	H.llo|^	3
+6	(H.llo|^)	3
+6	(^|H.llo)	3
+6	(H.llo|W.rld|^)	3
+7	a^b	0
+7	a*^b	1
+7	(a|^)b	2
+T378
+(( ${#_t378_fail} == 0 )) && ok "T378 19 --regex shapes from ugrep #573 and mid-line ^ give the written counts / 19 個來自 ugrep #573 與行中 ^ 的 --regex 樣式得到寫明的計數" \
+    || bad "T378 ${(j:; :)_t378_fail} / 如上"
+
 # T229's flag is consumed HERE, not in the block above, because T229 RUNS after
 # that block: its flag is not yet set when the block executes.
 #
