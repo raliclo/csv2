@@ -324,6 +324,54 @@ jobs:
           LC_ALL: C.UTF-8
         run: zsh ./test/test_csv2.zsh
 
+      # ugrep for the speed record: raliclo/ugrep's release, our fork (the
+      # one the guest uses as /bin/grep), never upstream's. Pinned to one tag
+      # with each archive's sha256 written here, as sample_data is, so a
+      # re-tag or a replaced asset stops the step instead of timing another
+      # binary. The Linux builds are static, so the musl jobs run them too.
+      # To move the pin: download the new tag's six archives, check them
+      # against its .sha256 assets, and replace UGREP_TAG and the six hashes.
+      # ugrep 給速度紀錄用：raliclo/ugrep 的 release，也就是我們的 fork（guest 拿來當 /bin/grep 的
+      # 那個），不是上游的。釘在一個 tag，每份封存的 sha256 寫在這裡，與 sample_data 相同：tag 被改指或
+      # asset 被換掉時，這一步會停下來，而不是去量另一個執行檔。Linux 版是靜態連結，musl 的工作也能跑。
+      # 換 pin：下載新 tag 的六份封存，以它的 .sha256 asset 核對，再換掉 UGREP_TAG 與六個雜湊。
+      - name: ugrep (raliclo/ugrep fork) / ugrep（raliclo/ugrep fork）
+        continue-on-error: true
+        shell: bash
+        env:
+          UGREP_TAG: v7.8.5-fork.6
+          PLATFORM: ${{ matrix.platform }}
+        run: |
+          set -euo pipefail
+          case "$PLATFORM" in
+            linux-x86_64-*)  a=linux-x86_64.tar.zst;  want=0b58d2ac0cb5a1fc1586aa329d5af2add3376b6814b13fc580954f5354eba0ed ;;
+            linux-aarch64-*) a=linux-aarch64.tar.zst; want=d73371dea430a2cfaf66677847fd0c44c92e9c22274d187605bc5e189009a8c5 ;;
+            macos-x86_64)    a=macos-x86_64.tar.zst;  want=a6c65caecffe5f06a671ed04bb687924776e57ad94c793cd24388b6798398103 ;;
+            macos-arm64)     a=macos-arm64.tar.zst;   want=0f2c5ef6c6d2e02c86f6ff5d24588e1be9c4c97d7b5937ba07ccf64ad8fbd380 ;;
+            windows-x86_64)  a=windows-x86_64.zip;    want=80d1da7914e07c3171cffb0f413f44b9017760245c9c800c86fcb830b17998d7 ;;
+            windows-arm64)   a=windows-arm64.zip;     want=bb5f9b4e6813627576b82043357eeb7a3676fd74de8adebe05f54490dd783e80 ;;
+            *) echo "::error::no ugrep archive for $PLATFORM"; exit 1 ;;
+          esac
+          v=${UGREP_TAG#v}
+          name="ugrep-$v-${a%%.*}"
+          file="ugrep-$v-$a"
+          dir="$RUNNER_TEMP/ugrep"
+          mkdir -p "$dir"
+          curl -fsSL --retry 3 -o "$dir/$file" "https://github.com/raliclo/ugrep/releases/download/$UGREP_TAG/$file"
+          if command -v sha256sum >/dev/null; then got=$(sha256sum < "$dir/$file")
+          else got=$(openssl dgst -sha256 -r < "$dir/$file"); fi
+          got=${got%% *}
+          [ "$got" = "$want" ] || { echo "::error::$file sha256 $got, pinned $want"; exit 1; }
+          case "$a" in
+            *.zip) (cd "$dir" && python -m zipfile -e "$file" .) ;;
+            *)     zstd -q -dc "$dir/$file" | tar -xf - -C "$dir" ;;
+          esac
+          bin="$dir/$name"
+          chmod +x "$bin"/ugrep* 2>/dev/null || true
+          "$bin/ugrep" --version | head -1
+          if [ "$RUNNER_OS" = Windows ]; then cygpath -w "$bin" >> "$GITHUB_PATH"; else echo "$bin" >> "$GITHUB_PATH"; fi
+          echo "UGREP_TAG=$UGREP_TAG" >> "$GITHUB_ENV"
+
       # A RECORD, not a gate: csv2 -contains against grep (and Select-String on
       # Windows) on a 2,000,000-line log, into the job summary. README quotes
       # these ratios; this keeps one per platform per build. Shared runners are

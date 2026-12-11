@@ -1,10 +1,10 @@
 #!/usr/bin/env zsh
 # =====================================================================
-#  search_speed.zsh — csv2 -contains and ten --regex shapes against grep
-#  and rg (and Select-String on Windows) on one plain-text log, as a
+#  search_speed.zsh — csv2 -contains and ten --regex shapes against grep,
+#  rg and ugrep (and Select-String on Windows) on one plain-text log, as a
 #  RECORD, not a test
 #  search_speed.zsh — 在同一份純文字 log 上比較 csv2 -contains 與十種 --regex
-#  形狀對 grep、rg（Windows 上另加 Select-String），這是**紀錄**，不是測試
+#  形狀對 grep、rg、ugrep（Windows 上另加 Select-String），這是**紀錄**，不是測試
 #
 #    zsh verifications/search_speed.zsh [CSV2] [LINES]
 #
@@ -30,10 +30,10 @@
 #     每列取 3 次中最快的一次；輸出寫進**檔案**。GNU grep 發現 stdout 是 /dev/null 時，
 #     找到第一筆就停，曾經讓它看起來快了 10 倍。
 #   - every row must report the same number of matching lines as grep for
-#     the same search, and csv2 and rg rows the very same lines, or the row
+#     the same search, and csv2, rg and ugrep rows the very same lines, or the row
 #     says MISMATCH and the script exits 1: a fast wrong answer is not a
 #     speed. (Select-String only counts; see ss_row.)
-#     每一列回報的命中行數必須與同一個搜尋下的 grep 相同，csv2 與 rg 的列還必須是同樣的那幾行，
+#     每一列回報的命中行數必須與同一個搜尋下的 grep 相同，csv2、rg 與 ugrep 的列還必須是同樣的那幾行，
 #     否則該列標 MISMATCH、腳本以 1 結束：快但錯的答案不算速度。（Select-String 只計數，見 ss_row。）
 #   - Select-String is timed INSIDE PowerShell (Stopwatch), so the ~0.5 s
 #     PowerShell start-up is not charged to it; the csv2 and grep rows do
@@ -294,6 +294,17 @@ grep_ver=$(grep --version 2>&1 | head -1)
 csv2_ver=$($B --version 2>&1)
 rg_ver=''
 command -v rg >/dev/null && rg_ver=$(rg --version 2>&1 | head -1)
+# ugrep: CI installs raliclo/ugrep's release (our fork, the same one the
+# guest uses as /bin/grep), pinned by sha256 in release.yml. It reads grep's
+# flags, so it gets grep's arguments as they are; -h because it would name
+# the file only when given several, and says so explicitly.
+# ugrep：CI 安裝 raliclo/ugrep 的 release（我們的 fork，guest 拿來當 /bin/grep 的同一個），
+# 在 release.yml 以 sha256 釘住。它讀 grep 的旗標，所以原樣拿 grep 的引數；加 -h 是明說不印檔名。
+ug_ver=''
+command -v ugrep >/dev/null && ug_ver=$(ugrep --version 2>&1 | head -1)
+# --version says 7.8.5 for upstream and fork alike; CI names the release tag.
+# --version 對上游與 fork 都只說 7.8.5；CI 另外給出 release tag。
+[[ -n $ug_ver && -n ${UGREP_TAG:-} ]] && ug_ver="$ug_ver (raliclo/ugrep $UGREP_TAG)"
 # Select-String on Windows only: pwsh elsewhere is not what anyone means by it.
 # Select-String 只在 Windows 上：其他平台的 pwsh 不是大家說的那個。
 ps='' wl=''
@@ -349,6 +360,7 @@ case_grep=$best
 add 'grep -F' "$grep_ver" "$lit" "$(printf '%.3f' $best)" "$want_lit"
 REF=$W/g1.txt
 [[ -n $rg_ver ]] && row 'rg -F' "$rg_ver" "$lit" "$want_lit" rg -F --no-filename -- $lit $L
+[[ -n $ug_ver ]] && row 'ugrep -F' "$ug_ver" "$lit" "$want_lit" ugrep -h -F -- $lit $L
 row 'csv2 -contains' "$csv2_ver" "$lit" "$want_lit" $B -contains $lit -i $L
 [[ -n $ps ]] && ss_row 'Select-String -SimpleMatch' "$lit" -SimpleMatch "$want_lit"
 
@@ -392,6 +404,7 @@ for (( k = 1; k <= ${#CASES}; k += 4 )); do
     case_grep=$best
     add "grep ${gf[*]}" "$grep_ver" "$gp" "$(printf '%.3f' $best)" "$want"
     [[ -n $rg_ver ]] && row "rg${${gf:#-E}:+ ${${gf:#-E}[*]}}" "$rg_ver" "$gp" "$want" rg ${gf:#-E} --no-filename -- $gp $L
+    [[ -n $ug_ver ]] && row "ugrep ${gf[*]}" "$ug_ver" "$gp" "$want" ugrep -h $gf -- $gp $L
     row 'csv2 -contains --regex' "$csv2_ver" "$icu" "$want" $B -contains $icu --regex -i $L
     [[ -n $ps ]] && ss_row 'Select-String' "$icu" '' "$want"
 done
@@ -405,7 +418,7 @@ done
     print -r -- "- runner: $runner"
     print -r -- "- CPU: $hw_cpu, $hw_cores logical cores, $hw_mem GiB memory ($hw_model)"
     print -r -- "- OS: $hw_os"
-    print -r -- "- csv2: $csv2_ver; grep: $grep_ver"
+    print -r -- "- csv2: $csv2_ver; grep: $grep_ver${rg_ver:+; rg: $rg_ver}${ug_ver:+; ugrep: $ug_ver}"
     print -r -- ""
     print -r -- "A record, not a test: shared runners are noisy, so read the ratio column."
     print -r -- ""
