@@ -15,6 +15,219 @@ import Foundation
 /// 比對的是解碼後的值，不是原始位元組。在 `a,"b,c",d` 中搜尋 `b,c` 必須命中
 /// 欄位 2；比對原始位元組會「找到」它，但那個位置跨越了引號，無法對應到任何
 /// 單一儲存格。
+/// How common a byte is in English text and log lines, higher = more common
+/// (Phase 17 A). Only the order matters: it picks, among required literals of
+/// equal length, the one whose rarest byte is rarest, so the prefilter tests
+/// a needle that fewer lines hold. A fixed table, as ugrep's: measuring the
+/// input first would cost a pass the prefilter exists to avoid.
+/// 一個位元組在英文與 log 行裡有多常見，越大越常見（第 17 階段 A）。只有順序有意義：在等長的必含字面字串中，
+/// 挑「最少見的位元組最少見」的那一個，讓預篩找的是較少行含有的 needle。和 ugrep 一樣用固定的表：先量測輸入，
+/// 要多付一趟預篩本來就是要省掉的讀取。
+func byteFrequency(_ b: UInt8) -> Int {
+    switch b {
+    case UInt8(ascii: " "): return 250
+    case UInt8(ascii: "e"): return 200
+    case UInt8(ascii: "t"), UInt8(ascii: "a"), UInt8(ascii: "o"),
+         UInt8(ascii: "i"), UInt8(ascii: "n"): return 180
+    case UInt8(ascii: "s"), UInt8(ascii: "r"), UInt8(ascii: "h"): return 170
+    case UInt8(ascii: "0"), UInt8(ascii: "1"), UInt8(ascii: "2"): return 175
+    case UInt8(ascii: "3")...UInt8(ascii: "9"): return 150
+    case UInt8(ascii: "l"), UInt8(ascii: "d"), UInt8(ascii: "c"),
+         UInt8(ascii: "u"), UInt8(ascii: "m"): return 140
+    case UInt8(ascii: "=") , UInt8(ascii: ":"), UInt8(ascii: "-"),
+         UInt8(ascii: "/"), UInt8(ascii: "."), UInt8(ascii: ","): return 130
+    case UInt8(ascii: "f"), UInt8(ascii: "g"), UInt8(ascii: "p"), UInt8(ascii: "w"),
+         UInt8(ascii: "y"), UInt8(ascii: "b"): return 110
+    case UInt8(ascii: "v"), UInt8(ascii: "k"), UInt8(ascii: "_"), UInt8(ascii: "T"),
+         UInt8(ascii: "\""): return 90
+    case UInt8(ascii: "a")...UInt8(ascii: "z"): return 40     // j q x z
+    case UInt8(ascii: "A")...UInt8(ascii: "Z"): return 60
+    default: return 50                                         // other punctuation
+    }
+}
+
+/// For each top-level alternative of the `--regex` pattern, literals that
+/// every match of that alternative contains, or nil when that cannot be shown
+/// (Phase 17 A). A line can match only if, for some alternative, it holds
+/// every literal of that alternative. It replaces `literalAlternatives` as
+/// the source of the `.lines` prefilter's needles. An over-permissive answer
+/// would silently drop matching lines, so the reading is deliberately narrow
+/// and anything not understood declines.
+///
+/// Per top-level alternative it collects the runs of plain characters that
+/// every match of that alternative must contain:
+/// - A plain character is printable ASCII other than ICU's metacharacters,
+///   or `\` followed by ASCII punctuation (`\.` `\/` `\-`), which ICU reads
+///   as that character.
+/// - `?`, `*`, `{0}`, `{0,n}`, `{0,}` remove the character they bind to
+///   (a quantifier binds one atom, here one character) and end the run.
+/// - `+`, `{n}`, `{n,}`, `{n,m}` with n >= 1 keep the character once and end
+///   the run after it, since the next character need not follow it directly.
+/// - `^ $ . \b \B \d \D \w \W \s \S` and a bracket class end a run without
+///   declining; a quantifier after one of them binds it, not a literal.
+/// It declines on a group `(` of any kind (so inline flags, `(?x)`, lookaround
+/// and captures), `\Q`, back-references, `\p \x \u \N`, octal, any other
+/// escape, a non-ASCII or control byte, a class whose end cannot be found
+/// reliably, a malformed interval, a stray `]` or `}`, and an alternative
+/// whose longest run is shorter than two bytes (a one-byte needle is on
+/// nearly every line and the skip test would only add cost).
+/// An alternative keeps every run of two bytes or more (at most four), best
+/// first: the longest, and among equal lengths the one whose rarest byte is
+/// rarest (byteFrequency); `item/[0-9]+ status=500` gives ` status=500` then
+/// `item/`. All of them, not only the best, because a run on every line
+/// (`id=` in `id=[0-9]{6}9 `) would make the prefilter pure cost, while the
+/// next one (`9 `) is on a tenth of them.
+/// 每個頂層分支各一組字面字串，該分支的每一次命中都含那一組的全部；無法證明時回傳 nil（第 17 階段 A）。一行
+/// 只有在「某個分支的字面字串全都含有」時才可能命中。每個分支保留所有兩個位元組以上的段（最多四段），最好的在前：
+/// 最長者，等長時取「最少見位元組最少見」者。保留全部而不只最好的一段，是因為每一行都有的段（`id=[0-9]{6}9 ` 裡的
+/// `id=`）會讓預篩只剩成本，而下一段（`9 `）只在十分之一的行裡。它取代
+/// `literalAlternatives` 成為 `.lines` 預篩的 needle 來源。給得太寬會安靜地丟掉命中的行，所以刻意讀得窄，
+/// 看不懂的一律放棄。每個頂層分支取「該分支每次命中都必含」的最長一段普通字元：普通字元是 ICU 中繼字元以外的
+/// 可列印 ASCII，或 `\` 加 ASCII 標點（ICU 讀作該字元）；`?`、`*`、`{0}`、`{0,n}` 移除它所綁的字元並切斷；
+/// `+`、`{n}`、`{n,}`、`{n,m}`（n ≥ 1）保留該字元一次，並在其後切斷；`^ $ . \b \B \d \D \w \W \s \S` 與字元
+/// 類別只切斷、不放棄。群組 `(`（因此含行內旗標、環視、擷取）、`\Q`、反向參照、`\p \x \u \N`、八進位、其他跳脫、
+/// 非 ASCII 或控制位元組、找不到可靠結尾的類別、不合法的區間、單獨的 `]` 或 `}`，以及最長一段不到兩個位元組的
+/// 分支，一律放棄。等長時取「最少見位元組最少見」者。
+func requiredLiterals(_ pattern: String) -> [[[UInt8]]]? {
+    let p = [UInt8](pattern.utf8)
+    let n = p.count
+    var i = 0
+    var out: [[[UInt8]]] = []
+    var run: [UInt8] = []
+    var runs: [[UInt8]] = []     // this alternative's runs of two bytes or more
+    var lastWasLiteral = false   // the previous atom is the last byte of `run`
+
+    func rarity(_ s: [UInt8]) -> Int { s.map(byteFrequency).min() ?? Int.max }
+    func endRun() {
+        if run.count >= 2 && !runs.contains(run) { runs.append(run) }
+        run = []
+        lastWasLiteral = false
+    }
+    func endAlternative() -> Bool {
+        endRun()
+        if runs.isEmpty { return false }
+        // Equal length and rarity keep pattern order.
+        let ranked = runs.enumerated().sorted { a, b in
+            if a.element.count != b.element.count { return a.element.count > b.element.count }
+            let ra = rarity(a.element), rb = rarity(b.element)
+            return ra != rb ? ra < rb : a.offset < b.offset
+        }.map { $0.element }
+        out.append(Array(ranked.prefix(4)))
+        runs = []
+        return true
+    }
+    func isDigit(_ b: UInt8) -> Bool { b >= 0x30 && b <= 0x39 }
+    func isPunct(_ b: UInt8) -> Bool {
+        (b >= 0x21 && b <= 0x2f) || (b >= 0x3a && b <= 0x40) || (b >= 0x5b && b <= 0x60) || (b >= 0x7b && b <= 0x7e)
+    }
+    // A quantifier: `remove` drops the bound literal, otherwise it is kept once.
+    func quantify(remove: Bool) {
+        if lastWasLiteral {
+            if remove { run.removeLast() }
+            endRun()
+        }
+        lastWasLiteral = false
+    }
+
+    while i < n {
+        let b = p[i]
+        if b >= 0x80 || b < 0x20 || b == 0x7f { return nil }
+        switch b {
+        case UInt8(ascii: "|"):
+            guard endAlternative() else { return nil }
+            i += 1
+        case UInt8(ascii: "("), UInt8(ascii: ")"), UInt8(ascii: "]"), UInt8(ascii: "}"):
+            return nil
+        case UInt8(ascii: "?"), UInt8(ascii: "*"):
+            quantify(remove: true); i += 1
+        case UInt8(ascii: "+"):
+            quantify(remove: false); i += 1
+        case UInt8(ascii: "{"):
+            // {n} {n,} {n,m}, decimal only; anything else declines.
+            var j = i + 1
+            var lo = 0, digits = 0
+            while j < n, isDigit(p[j]) { lo = min(lo * 10 + Int(p[j] - 0x30), 1_000_000); digits += 1; j += 1 }
+            guard digits > 0, j < n else { return nil }
+            if p[j] == UInt8(ascii: ",") {
+                j += 1
+                while j < n, isDigit(p[j]) { j += 1 }
+            }
+            guard j < n, p[j] == UInt8(ascii: "}") else { return nil }
+            quantify(remove: lo == 0)
+            i = j + 1
+        case UInt8(ascii: "^"), UInt8(ascii: "$"), UInt8(ascii: "."):
+            endRun(); i += 1
+        case UInt8(ascii: "["):
+            guard let end = classEnd(p, from: i) else { return nil }
+            endRun()
+            i = end + 1
+        case UInt8(ascii: "\\"):
+            guard i + 1 < n else { return nil }
+            let e = p[i + 1]
+            if isPunct(e) {
+                run.append(e); lastWasLiteral = true
+            } else if "bBdDwWsS".utf8.contains(e) {
+                endRun()
+            } else {
+                return nil
+            }
+            i += 2
+        default:
+            run.append(b); lastWasLiteral = true
+            i += 1
+        }
+    }
+    guard endAlternative() else { return nil }
+    return out
+}
+
+/// The index of the `]` closing the bracket class that opens at `start`, or
+/// nil when it cannot be found with confidence (Phase 17 A). ICU sets nest
+/// (`[[a-z]&&[^aeiou]]`, `[[:alpha:]]`), and a `]` right after `[` or `[^`
+/// is a literal member. An escape inside is skipped only when it is `\`
+/// plus punctuation or a class letter; `\p{..}`, `\N{..}`, `\Q` and the
+/// rest decline, since their bodies could hide a bracket.
+/// 從 `start` 開啟的方括號類別，其收尾 `]` 的位置；無法確定時回傳 nil（第 17 階段 A）。ICU 的集合可巢狀，
+/// 緊接在 `[` 或 `[^` 之後的 `]` 是字面成員。類別內的跳脫只在「`\` 加標點或類別字母」時略過；`\p{..}`、
+/// `\N{..}`、`\Q` 等一律放棄，因為它們的內容可能藏著括號。
+private func classEnd(_ p: [UInt8], from start: Int) -> Int? {
+    let n = p.count
+    var depth = 0
+    var i = start
+    while i < n {
+        let b = p[i]
+        if b >= 0x80 || b < 0x20 { return nil }
+        if b == UInt8(ascii: "[") {
+            depth += 1
+            i += 1
+            if i < n, p[i] == UInt8(ascii: "^") { i += 1 }
+            if i < n, p[i] == UInt8(ascii: "]") {
+                // A literal `]` first: ICU allows it in the outer set; inside a
+                // nested one, decline rather than guess.
+                if depth > 1 { return nil }
+                i += 1
+            }
+            continue
+        }
+        if b == UInt8(ascii: "]") {
+            depth -= 1
+            if depth == 0 { return i }
+            i += 1
+            continue
+        }
+        if b == UInt8(ascii: "\\") {
+            guard i + 1 < n else { return nil }
+            let e = p[i + 1]
+            let punct = (e >= 0x21 && e <= 0x2f) || (e >= 0x3a && e <= 0x40) || (e >= 0x5b && e <= 0x60) || (e >= 0x7b && e <= 0x7e)
+            guard punct || "dDwWsSntr".utf8.contains(e) else { return nil }
+            i += 2
+            continue
+        }
+        i += 1
+    }
+    return nil
+}
+
 /// The literals a `--regex` pattern is an alternation of, or nil when any
 /// top-level alternative is not a plain literal (Phase 16 C). Plain means
 /// none of ICU's metacharacters `\\ ^ $ . | ? * + ( ) [ ] { }`, so the

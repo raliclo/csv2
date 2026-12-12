@@ -1544,6 +1544,15 @@ func runSelect(_ o: Options) throws {
     // 含 needle）、搜尋範圍，以及含 CR 或 LF 的 needle（那時無法只憑位元組判斷一行）。
     // `seen` 在最後由解析器取得，因為被略過的紀錄永遠到不了 sink。
     //
+    // Phase 17 A widens the --regex case from pure literal alternations to
+    // any pattern from which requiredLiterals (Ops.swift) can take a literal
+    // per top-level alternative that every match must contain
+    // (`item/[0-9]+ status=500` -> ` status=500`); the ASCII guard and the
+    // matcher's verdict on every candidate line are unchanged.
+    // 第 17 階段 A 把 --regex 的情形從純字面交替放寬到：requiredLiterals（Ops.swift）能為每個頂層分支取出
+    // 「每次命中都必含」的字面字串的任何樣式（`item/[0-9]+ status=500` -> ` status=500`）；ASCII 守衛與
+    // 比對器對每一條候選行的判定都不變。
+    //
     // Phase 16 C extends it to --regex when every top-level alternative of
     // the pattern is a plain literal (`status=500|ERROR worker-7 `): a line
     // holding none of them cannot match. Such a line is skipped only when it
@@ -1553,28 +1562,37 @@ func runSelect(_ o: Options) throws {
     // 第 16 階段 C 把它延伸到 --regex：當樣式的每一個頂層分支都是純字面字串時（`status=500|ERROR worker-7 `），
     // 一行若一個都不含，就不可能命中。這樣的行只在「全是 ASCII」時才略過，所以非 UTF-8 的行仍會到達比對器、
     // 照舊被拒絕；其他任何樣式——字元類別、錨點、`(?i)`、跳脫——都走完整路徑。
-    let lineSkip: (needles: [[UInt8]], asciiOnly: Bool)? = {
+    // Each element of `needles` is one alternative's literals; a line is a
+    // candidate when it holds every literal of some alternative.
+    // `needles` 的每一個元素是一個分支的字面字串；一行含有某個分支的全部字面字串時才是候選行。
+    let lineSkip: (needles: [[[UInt8]]], asciiOnly: Bool)? = {
         guard plan.format == .lines, searching, let s = o.contains, !o.normalize,
               o.searchScope == nil, o.before == 0, o.after == 0,
               lower == 1, upper == Int.max, tailN == nil, builder == nil,
               o.hashCols == nil, o.encryptCols == nil, o.decryptCols == nil,
               Logger.shared.threshold > .trace else { return nil }
-        let needles: [[UInt8]]
+        let needles: [[[UInt8]]]
         if o.regex {
-            guard let alts = literalAlternatives(s) else { return nil }
+            guard let alts = requiredLiterals(s) else { return nil }
             needles = alts
         } else {
-            needles = [[UInt8](s.utf8)]
+            needles = [[[UInt8](s.utf8)]]
         }
-        for n in needles where n.isEmpty || n.contains(BYTE_LF) || n.contains(BYTE_CR) { return nil }
+        for alt in needles {
+            if alt.isEmpty { return nil }
+            for n in alt where n.isEmpty || n.contains(BYTE_LF) || n.contains(BYTE_CR) { return nil }
+        }
         return (needles, o.regex)
     }()
     if let (needles, asciiOnly) = lineSkip {
         // Phase 17 B: the parser searches the chunk for the needles itself and
         // passes over the lines before the next hit in bulk (Core.swift feed()).
         // 第 17 階段 B：解析器自己在這一塊裡找 needle，批次略過下一個命中之前的行（Core.swift 的 feed()）。
-        parser.prefilter = LinePrefilter(needles: needles, asciiOnly: asciiOnly)
+        parser.prefilter = LinePrefilter(alternatives: needles, asciiOnly: asciiOnly)
         Logger.shared.debug("select: .lines prefilter on (\(needles.count) literal\(needles.count == 1 ? "" : "s")); lines without one are counted, not parsed")
+        if asciiOnly {
+            Logger.shared.debug("select: --regex required literal\(needles.count == 1 ? "" : "s"): \(needles.map { $0.map { "\"" + lineEscape(String(decoding: $0, as: UTF8.self)) + "\"" }.joined(separator: " & ") }.joined(separator: " | "))")
+        }
     }
     while !parser.stopped, let chunk = plan.source.next() {
         try parser.feed(chunk)

@@ -670,7 +670,7 @@ public final class RecordParser {
             // Next needle start per needle, and next stop byte, at or after
             // the point last searched; -1 = not searched yet, n = none.
             // 每個 needle 下一個起點，以及下一個停止位元組，皆不早於上次搜尋處；-1 = 尚未搜尋，n = 沒有。
-            var nextHit = [Int](repeating: -1, count: pf?.needles.count ?? 0)
+            var nextHit = [Int](repeating: -1, count: pf?.leads.count ?? 0)
             var nextStop = -1
             while i < n {
                 // Phase 17 B: at a record's first byte, find the next needle
@@ -693,7 +693,7 @@ public final class RecordParser {
                    !recordDirty, fields.isEmpty {
                     var limit = n
                     for k in 0 ..< nextHit.count {
-                        if nextHit[k] < i { nextHit[k] = pf.needles[k].first(in: base, from: i, to: n) }
+                        if nextHit[k] < i { nextHit[k] = pf.leads[k].first(in: base, from: i, to: n) }
                         if nextHit[k] < limit { limit = nextHit[k] }
                     }
                     if nextStop < i { nextStop = pf.firstStop(in: base, from: i, to: n) }
@@ -709,6 +709,22 @@ public final class RecordParser {
                     if count > 0 {
                         skipRecords(count, bytes: lastLF + 1 - i)
                         i = lastLF + 1
+                        continue
+                    }
+                    // Phase 17 A on top of B: the search looks for each
+                    // alternative's first literal only. When an alternative
+                    // requires more than one, the line holding the hit is a
+                    // candidate only if it holds every literal of some
+                    // alternative; otherwise it is passed over like the rest,
+                    // provided its LF is in this chunk and it holds no stop byte.
+                    // 第 17 階段 A 疊在 B 上：搜尋只找每個分支的第一個字面字串。某個分支要求不只一個時，含命中的
+                    // 那一行只有在「含某個分支的全部字面字串」時才是候選行；否則和其他行一樣略過——前提是它的 LF
+                    // 在這一塊裡、而且不含停止位元組。
+                    if pf.needsLineCheck, limit < nextStop,
+                       let q = Platform.firstByte(BYTE_LF, in: base + i, count: n - i),
+                       i + q < nextStop, !pf.lineHoldsAlternative(base, from: i, to: i + q) {
+                        skipRecords(1, bytes: q + 1)
+                        i += q + 1
                         continue
                     }
                 }
@@ -1348,12 +1364,32 @@ struct PrefilterNeedle {
 /// RecordParser.feed() 批次略過 `.lines` 紀錄所需的東西（第 17 階段 B）：needle，以及一行是否還得全為 ASCII
 /// 才能略過（--regex，讓非 UTF-8 的行到達比對器）。
 struct LinePrefilter {
-    let needles: [PrefilterNeedle]
+    /// One element per alternative: the literals a line must all hold to be a
+    /// candidate for that alternative, the one searched for first (Phase 17 A).
+    /// 每個分支一個元素：一行要成為該分支的候選行必須全部含有的字面字串，被搜尋的那一個在前（第 17 階段 A）。
+    let alternatives: [[PrefilterNeedle]]
     let asciiOnly: Bool
+    /// Each alternative's first literal: what the chunk search looks for.
+    /// 每個分支的第一個字面字串：整塊搜尋找的東西。
+    let leads: [PrefilterNeedle]
+    /// Some alternative requires more than one literal, so a hit on a lead
+    /// does not by itself make its line a candidate.
+    /// 某個分支要求不只一個字面字串，所以命中 lead 本身還不能讓那一行成為候選行。
+    let needsLineCheck: Bool
 
-    init(needles: [[UInt8]], asciiOnly: Bool) {
-        self.needles = needles.map(PrefilterNeedle.init)
+    init(alternatives: [[[UInt8]]], asciiOnly: Bool) {
+        precondition(!alternatives.isEmpty && alternatives.allSatisfy { !$0.isEmpty })
+        self.alternatives = alternatives.map { $0.map(PrefilterNeedle.init) }
         self.asciiOnly = asciiOnly
+        leads = self.alternatives.map { $0[0] }
+        needsLineCheck = alternatives.contains { $0.count > 1 }
+    }
+
+    /// Whether `base[from..<to]` (one line) holds every literal of some
+    /// alternative.
+    /// `base[from..<to]`（一行）是否含有某個分支的全部字面字串。
+    func lineHoldsAlternative(_ base: UnsafePointer<UInt8>, from: Int, to: Int) -> Bool {
+        alternatives.contains { alt in alt.allSatisfy { $0.first(in: base, from: from, to: to) < to } }
     }
 
     /// The first byte in `base[from..<to]` that keeps its line on the
