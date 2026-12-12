@@ -465,7 +465,7 @@ enum RegexWatchdog {
         reportFatal(fault(
             "\(where_.en): --regex did not finish on this cell within \(limitMs) ms (CSV2_REGEX_TIME_LIMIT_MS); ICU can run forever on some patterns, such as a lazy quantifier on an anchor (x?^*?a) or nested repetition ((a+)+b). Rewrite the pattern",
             "\(where_.zh)：--regex 在這一格上 \(limitMs) 毫秒內沒有結束（CSV2_REGEX_TIME_LIMIT_MS）；ICU 對某些樣式可能永遠跑不完，例如套在錨點上的惰性量詞（x?^*?a）或巢狀重複（(a+)+b）。請改寫樣式"))
-        if let p = Platform.doomedTempPointer { unlink(p) }
+        Platform.removeDoomedTemp()
         exit(1)
     }
 }

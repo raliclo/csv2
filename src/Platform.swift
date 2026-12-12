@@ -1083,6 +1083,20 @@ enum Platform {
     /// 供訊號處理常式讀取：單純載入一個指標，不經過 Swift runtime。
     static var doomedTempPointer: UnsafeMutablePointer<CChar>? { doomedTemp }
 
+    /// Remove the remembered temp file, if any, without freeing it: for a
+    /// thread that is about to end the process (Phase 18 A's --regex
+    /// watchdog). UCRT spells unlink `_unlink`.
+    /// 刪掉記住的暫存檔（若有），但不釋放它：給即將結束行程的執行緒用（第 18 階段 A 的 --regex 看門狗）。
+    /// UCRT 把 unlink 拼成 `_unlink`。
+    static func removeDoomedTemp() {
+        guard let p = doomedTemp else { return }
+        #if canImport(ucrt)
+        _ = _unlink(p)
+        #else
+        _ = unlink(p)
+        #endif
+    }
+
     static func forgetTemp() {
         #if !canImport(ucrt)
         // Block signals while swapping doomedTemp to nil before free(p), so a
