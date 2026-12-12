@@ -15915,7 +15915,7 @@ too; `-get` does not. Not fixed. Phase 17 D copies the behaviour on purpose: the
 when the decoded UTF-8 equals the cell's bytes, and any other cell still goes to ICU, so this entry behaves
 the same before and after D, whatever each platform's Foundation does.
 
-## TZ. T357a／T359／T359e 在 Linux guest 的 payload 裡失敗：被測的腳本不在 payload 中，測試卻沒有像 T360 那樣略過（2026-12-12 發現）
+## TZ. T357a／T359／T359e 在 Linux guest 的 payload 裡失敗：被測的腳本不在 payload 中，測試卻沒有像 T360 那樣略過（2026-12-12 發現並修正，`bfcff60`）
 
 來源：2026-12-12 `ca4c13e`（第 17 階段整合後）以 `sos/test_submodules/run_csv2_test.zsh` 在 aarch64 Linux guest 跑完整測試，
 有三項失敗，外層 `[FAIL] suite passes in the guest`。這三項與第 17 階段無關（T373–T382 在 guest 全數通過）：
@@ -15933,3 +15933,6 @@ FAIL  T359e --help prints the header and exits 0 / ... (got '127 0', want '0 1')
 
 The guest payload carries neither `publish_matrix.zsh` nor `swift_windows_env.zsh`; T357 and T359 read them without checking, so a missing
 file is reported as a wrong script, where T360 skips for a missing `release.zsh`.
+
+**修正**：`bfcff60`。T357 與 T359 在被讀的腳本不存在時 `skipt` 並設 `T357_SKIPPED`／`T359_SKIPPED`，計入略過總數，與 T360 相同。
+guest 重跑 0 FAIL，多出的兩個 SKIP 就是這兩項。Fixed in `bfcff60`: both skip when their script is absent, counted like T360.

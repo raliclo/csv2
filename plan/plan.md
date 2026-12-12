@@ -4444,7 +4444,25 @@ interval 1.91 -> 0.57, anchor 1.16 -> 0.08, word 1.76 -> 0.12, ignore case
 - [x] B: output, record numbers and chunk-boundary runs equal the per-line skip (T380a-v); CI faster on literal and prefiltered rows; cherry-picked
 - [x] C: `(?i)` prefilter equals unfiltered byte for byte, `ſ`/`K` lines still match, non-ASCII needles decline (T381a-h); CI faster on its row; cherry-picked
 - [x] D: byte search gives ICU's output byte for byte, non-UTF-8 still refused (T382a-d); CI faster on the alternation row; cherry-picked
-- [ ] `perf-17` recorded on M4 and the Linux guest suite at 0 FAIL after the picks
+- [x] `perf-17` recorded on M4 and the Linux guest suite at 0 FAIL after the picks
+
+**After the picks.** `perf-17` (`ca4c13e`, M4): `-contains status=500`
+0.334 -> 0.163 s and a search with no hit 0.230 -> 0.056 s against
+`perf-C`. The combined develop run 48921767971 was green on all eight with
+no MISMATCH; against the baseline, the six shapes A targets except interval
+came out at 0.02-0.17, interval 0.22-0.55, ignore case 0.06-0.15, literal
+0.45-0.98, alternation 0.49-1.41 and frequent 0.50-1.07, the high ends all on
+linux-x86_64-musl, whose runner was about twice as slow as glibc's in that
+run. `item/[0-9]+ status=500` now takes csv2 0.24 s against ugrep's 0.48 s
+on linux-x86_64-glibc (macOS arm64 0.28 against 0.57), the case the
+rarest-literal choice was for. The first guest run stopped at three failures
+that were not Phase 17's (TZ, fixed in `bfcff60`); the rerun was 0 FAIL.
+**挑完之後。** `perf-17`（`ca4c13e`，M4）：對 `perf-C`，`-contains status=500` 0.334 -> 0.163 秒，沒有命中的搜尋
+0.230 -> 0.056 秒。合併後的 develop 執行 48921767971 在八個平台全綠、沒有 MISMATCH；對基準，A 的目標形狀除區間外為
+0.02–0.17、區間 0.22–0.55、(?i) 0.06–0.15、一般子字串 0.45–0.98、交替 0.49–1.41、高命中 0.50–1.07，高的那一端都在
+linux-x86_64-musl，那次它的 runner 約比 glibc 慢一倍。`item/[0-9]+ status=500` 在 linux-x86_64-glibc 上 csv2 0.24 秒、
+ugrep 0.48 秒（macOS arm64 0.28 對 0.57），正是「挑最少見字面字串」要對付的那一種。第一次 guest 執行停在三項與第 17 階段
+無關的失敗（TZ，`bfcff60` 修正）；重跑為 0 FAIL。
 
 ## 待決問題
 
