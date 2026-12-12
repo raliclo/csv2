@@ -15915,6 +15915,24 @@ too; `-get` does not. Not fixed. Phase 17 D copies the behaviour on purpose: the
 when the decoded UTF-8 equals the cell's bytes, and any other cell still goes to ICU, so this entry behaves
 the same before and after D, whatever each platform's Foundation does.
 
+**範圍比上面寫的大（2026-12-12 補記，修正前）。** 同一種解碼還用在 `--json` 的字串輸出（`Support.swift`
+`string`）、報告的儲存格輸出（`cell`）、`--normalize`（`normalizedBytes`）、欄寬（`Width.of`）、錯誤訊息裡的值
+（`echoValue`）與標頭名稱。M4、`19eb1bb`：
+
+```
+$ printf 'h\n\xef\xbb\xbfab\n' > bom.csv
+$ csv2 -r --json -i bom.csv | sed -n 2p | od -c | head -3     # 第 1 筆輸出成 "ab"，少了 U+FEFF
+0000000    {   "   r   e   c   o   r   d   "   :   1   ,   "   l   i   n
+0000020    e   "   :   2   ,   "   f   i   e   l   d   s   "   :   {   "
+0000040    h   "   :   "   a   b   "   }   }  \n
+$ csv2 -contains ab -i bom.csv | od -c | head -1               # 報告也印成 ab
+0000000    1   :   1  \t   h  \t   a   b  \n
+```
+
+`--json` 是給其他工具讀的格式，在這裡少一個字元等於轉換時丟資料。修法見 plan.md 第 18 階段 B。
+The same decoding feeds `--json`, the report, `--normalize`, widths, error echoes and header names;
+`--json` prints `EF BB BF a b` as `"ab"`. Fix: plan.md Phase 18 B.
+
 ## TZ. T357a／T359／T359e 在 Linux guest 的 payload 裡失敗：被測的腳本不在 payload 中，測試卻沒有像 T360 那樣略過（2026-12-12 發現並修正，`bfcff60`）
 
 來源：2026-12-12 `ca4c13e`（第 17 階段整合後）以 `sos/test_submodules/run_csv2_test.zsh` 在 aarch64 Linux guest 跑完整測試，

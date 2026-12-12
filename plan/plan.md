@@ -4464,6 +4464,56 @@ linux-x86_64-musl，那次它的 runner 約比 glibc 慢一倍。`item/[0-9]+ st
 ugrep 0.48 秒（macOS arm64 0.28 對 0.57），正是「挑最少見字面字串」要對付的那一種。第一次 guest 執行停在三項與第 17 階段
 無關的失敗（TZ，`bfcff60` 修正）；重跑為 0 FAIL。
 
+## Phase 18: defects TX and TY / 第 18 階段：缺陷 TX 與 TY
+
+**Why.** Phase 17 found two defects older than it, both in how `--regex`
+and the output see a cell (todo/known-defects.md). TX: `--regex 'x?^*?a'`
+never returns on a line `x`; the loop is inside ICU. TY: on macOS
+`String(bytes:encoding: .utf8)` drops a U+FEFF at the start of ANY string,
+so `--regex` judges text one character short, and `--json`, the report and
+`--normalize` drop that character from what they print or compare.
+**為什麼。** 第 17 階段找到兩個比它更早的缺陷，都與 `--regex` 和輸出怎麼看一格有關（todo/known-defects.md）。
+TX：`--regex 'x?^*?a'` 在 `x` 這一行上永不結束，迴圈在 ICU 裡。TY：在 macOS 上 `String(bytes:encoding: .utf8)`
+會丟掉**任何**字串開頭的 U+FEFF，所以 `--regex` 判定的文字少一個字元，而 `--json`、報告與 `--normalize` 印出或
+比較的內容也少了那個字元。
+
+- **A. TX, a time limit per cell** (T383, decided by the user 2026-12-12).
+  Match with `enumerateMatches(options: .reportProgress)`, whose block ICU
+  keeps calling while it works, and stop when one cell has taken longer
+  than `CSV2_REGEX_TIME_LIMIT_MS` (default 5000). Running out is an error
+  naming the record and field, rc=1 -- never a non-match, which would be a
+  wrong answer that looks like an answer. It also bounds catastrophic
+  backtracking (`(a+)+b`), which no static rule can.
+  **A. TX，每格的時限**（T383，使用者 2026-12-12 決定）。以 `enumerateMatches(options: .reportProgress)` 比對，
+  ICU 工作期間會不斷呼叫它的 block；某一格耗時超過 `CSV2_REGEX_TIME_LIMIT_MS`（預設 5000）就停下。超時是一個指名
+  紀錄與欄位的錯誤，rc=1——絕不是「沒命中」，那會是一個看起來像答案的錯誤答案。它也能擋住災難性回溯（`(a+)+b`），
+  那是任何靜態規則都擋不住的。
+- **B. TY, decode without losing U+FEFF** (T384). Every place that turns a
+  cell into a String uses `String(validating:as: UTF8.self)`: nil for
+  invalid UTF-8 exactly as before, so every refusal and fallback is
+  unchanged, and a leading U+FEFF is kept. The BOM at the start of the FILE
+  is still stripped by the parser (T7); this is about data cells. Phase 17
+  D's "decoded equals bytes" condition becomes always true and goes.
+  **B. TY，解碼時不丟 U+FEFF**（T384）。每一個把儲存格轉成 String 的地方都改用 `String(validating:as: UTF8.self)`：
+  不合法的 UTF-8 一樣回傳 nil，所以每一個拒絕與退回都不變，而開頭的 U+FEFF 會保留。**檔案**開頭的 BOM 仍由解析器
+  剝除（T7）；這裡講的是資料儲存格。第 17 階段 D 的「解碼結果等於原始位元組」條件變成永遠成立，一併移除。
+
+**Rejected / 否決：**
+- TX by refusing a quantifier on a zero-width assertion: it would refuse
+  `x?^*a`, which finishes today, and would not stop `(a+)+b`.
+  以「拒絕套在零寬斷言上的量詞」處理 TX：會拒絕今天能正常結束的 `x?^*a`，也擋不住 `(a+)+b`。
+- TX by treating a timeout as a non-match: a silent wrong answer.
+  把超時當成沒命中：一個不出聲的錯誤答案。
+- TY with `String(decoding:)`: it turns invalid UTF-8 into U+FFFD without a
+  word, which `--regex` refuses on purpose.
+  以 `String(decoding:)` 處理 TY：它會不出聲地把不合法的 UTF-8 換成 U+FFFD，而那正是 `--regex` 刻意拒絕的。
+- TY in `--regex` only: `--json` loses the character too, and it is the
+  format other tools read.
+  只修 `--regex` 的 TY：`--json` 也會少那個字元，而它是其他工具讀的格式。
+
+- [ ] A: `x?^*?a` and `(a+)+b` end with rc=1 naming the record within the limit, ordinary patterns are unaffected, a bad `CSV2_REGEX_TIME_LIMIT_MS` is refused (T383); green on eight platforms
+- [ ] B: a leading U+FEFF survives `--regex`, `--json`, the report and `--normalize`, the file's BOM is still stripped (T384); green on eight platforms
+
 ## 待決問題
 
 1. ~~submodule 掛在哪裡~~ —— 已定：`sos/csv2`。
