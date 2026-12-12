@@ -19773,7 +19773,9 @@ assert_eq "$("$CSV2" -contains 'MIT|"q"' --regex --json -i "$TMP/t373")" \
     "$("$CSV2" -contains 'MIT|"q"' --regex --json --debug=trace -i "$TMP/t373" 2>/dev/null)" \
     "T374b prefiltered --regex --json equals the full parse / 預篩後的 --regex --json 與完整解析相同"
 _t374_np=0
-for _t374_p in '(?i)mit' '^MIT' 'M.T' 'MIT|' 'MI\x54'; do
+# Phase 17 C admits a leading `(?i)` (T381), so the flag case here is `(?s)`.
+# 第 17 階段 C 接受開頭的 `(?i)`（T381），所以這裡的旗標案例改用 `(?s)`。
+for _t374_p in '(?s)MIT' '^MIT' 'M.T' 'MIT|' 'MI\x54'; do
     [[ $("$CSV2" -contains "$_t374_p" --regex -debug -i "$TMP/t373" 2>&1 >/dev/null) == *prefilter* ]] && _t374_np=$((_t374_np + 1))
 done
 assert_eq "$_t374_np" "0" \
@@ -19945,6 +19947,81 @@ done <<'T378'
 T378
 (( ${#_t378_fail} == 0 )) && ok "T378 19 --regex shapes from ugrep #573 and mid-line ^ give the written counts / 19 個來自 ugrep #573 與行中 ^ 的 --regex 樣式得到寫明的計數" \
     || bad "T378 ${(j:; :)_t378_fail} / 如上"
+
+# ---------------------------------------------------------------------
+# T381 -- the .lines prefilter for `(?i)` + a literal alternation (Phase 17 C).
+# T381 —— `(?i)` 加字面交替在 .lines 上的預篩（第 17 階段 C）。
+#
+# A pattern that is exactly `(?i)` followed by a pure literal alternation is
+# prefiltered ASCII case-insensitively. TRACE turns every prefilter off, so
+# the same search under --debug=trace is the unfiltered reference, as in
+# T373/T374. ICU's `(?i)` also matches `s` to U+017F (LATIN SMALL LETTER
+# LONG S) and `k` to U+212A (KELVIN SIGN): records 4 and 5 hold those and
+# no ASCII match, and are the negative controls -- they are not ASCII, so
+# the prefilter must hand them to the matcher, which reports them. Record 12
+# is `x@y`: `@` with bit 5 set is a backquote, so a fold that set bit 5 on
+# non-letters would let `(?i)x` + backquote + `y` find it; (g) counts the
+# lines passed over.
+# 恰好是 `(?i)` 後面接純字面交替的樣式，以 ASCII 不分大小寫預篩。TRACE 會關掉所有預篩，所以同一個搜尋在
+# --debug=trace 下就是未預篩的對照，與 T373／T374 相同。ICU 的 `(?i)` 也讓 `s` 對到 U+017F（長 s）、`k` 對到
+# U+212A（克耳文符號）：第 4、5 筆含這兩者，是負控組——它們不是 ASCII，預篩必須把它們交給比對器，由比對器回報。
+# 第 12 筆是 `x@y`：`@` 設了第 5 位元就是反引號，若對非字母也設第 5 位元，`(?i)x`、反引號、`y` 就會找到它；(g)
+# 計算被略過的行數。
+# ---------------------------------------------------------------------
+printf 'a STATUS=500\nb status=500\nc Status=501\n\xc5\xbftatus=500 s\n\xe2\x84\xaa sign\nplain k\nnone\nsTaTuS=500\nAB cd\nxCdx\nlast status=500\nx@y\n' > "$TMP/t381"
+_t381_dbg=$("$CSV2" -contains '(?i)status=500' --regex --json -debug -i "$TMP/t381" 2>&1 >/dev/null)
+if [[ $_t381_dbg == *"prefilter on (1 literal, ASCII case-insensitive)"* && $_t381_dbg == *"passed over 6 records"* ]]; then
+    ok "T381a (?i) + a literal takes the case-insensitive prefilter and passes over the 6 ASCII non-hits / (?i) 加字面字串走不分大小寫預篩，略過 6 行 ASCII 非命中"
+else
+    bad "T381a $(print -r -- $_t381_dbg | grep -i prefilter | head -2) / 訊息如上"
+fi
+assert_eq "$("$CSV2" -contains '(?i)status=500' --regex --json -i "$TMP/t381")" \
+    "$("$CSV2" -contains '(?i)status=500' --regex --json --debug=trace -i "$TMP/t381" 2>/dev/null)" \
+    "T381b prefiltered (?i) --json equals the full parse on mixed-case lines / 預篩後的 (?i) --json 在大小寫混雜的行上與完整解析相同"
+# Negative controls: the long s and the Kelvin sign. Each must be reported,
+# and the whole output must equal the unfiltered one.
+# 負控組：長 s 與克耳文符號。每一個都必須被回報，而且整份輸出必須與未預篩的相同。
+_t381_s=$("$CSV2" -contains '(?i)status=500' --regex -i "$TMP/t381" 2>&1; print "rc=$?")
+_t381_sr=$("$CSV2" -contains '(?i)status=500' --regex --debug=trace -i "$TMP/t381" 2>/dev/null; print "rc=$?")
+if [[ $_t381_s == $_t381_sr && $_t381_s == *$'\n4:1\t'* ]]; then
+    ok "T381c (?i)status=500 still reports the U+017F line (record 4), exactly as unfiltered / (?i)status=500 仍回報 U+017F 那一行（第 4 筆），與未預篩完全相同"
+else
+    bad "T381c prefiltered: ${(q)_t381_s} unfiltered: ${(q)_t381_sr} / 如上"
+fi
+_t381_k=$("$CSV2" -contains '(?i)k' --regex -i "$TMP/t381" 2>&1; print "rc=$?")
+_t381_kr=$("$CSV2" -contains '(?i)k' --regex --debug=trace -i "$TMP/t381" 2>/dev/null; print "rc=$?")
+if [[ $_t381_k == $_t381_kr && $_t381_k == "5:1"$'\t'* ]]; then
+    ok "T381d (?i)k still reports the U+212A line (record 5), exactly as unfiltered / (?i)k 仍回報 U+212A 那一行（第 5 筆），與未預篩完全相同"
+else
+    bad "T381d prefiltered: ${(q)_t381_k} unfiltered: ${(q)_t381_kr} / 如上"
+fi
+# Another flag, a class, a non-ASCII literal, a flag that is not leading,
+# the bare flag and a `(?-i)` all decline.
+# 其他旗標、字元類別、非 ASCII 字面字串、不在開頭的旗標、只有旗標、以及 `(?-i)`，全都放棄預篩。
+_t381_np=()
+for _t381_p in '(?is)status=500' '(?i)stat[u]s' $'(?i)\xc5\xbftatus' 'x|(?i)status' '(?i)' '(?-i)status' '(?i)(?s)k'; do
+    [[ $("$CSV2" -contains "$_t381_p" --regex -debug -i "$TMP/t381" 2>&1 >/dev/null) == *prefilter* ]] && _t381_np+=("$_t381_p")
+done
+assert_eq "${(j: :)_t381_np}" "" \
+    "T381e (?is), (?i) + class, a non-ASCII literal, a non-leading flag, a bare (?i) and (?-i) all decline / (?is)、(?i) 加類別、非 ASCII 字面字串、不在開頭的旗標、單獨的 (?i) 與 (?-i) 都放棄預篩"
+_t381_ab=$("$CSV2" -contains '(?i)ab|CD' --regex -debug -i "$TMP/t381" 2>&1 >/dev/null)
+if [[ $_t381_ab == *"prefilter on (2 literals, ASCII case-insensitive)"* ]] &&
+   [[ "$("$CSV2" -contains '(?i)ab|CD' --regex -i "$TMP/t381")" == "$("$CSV2" -contains '(?i)ab|CD' --regex --debug=trace -i "$TMP/t381" 2>/dev/null)" ]] &&
+   [[ "$("$CSV2" -contains '(?i)ab|CD' --regex -i "$TMP/t381")" == $'9:1\t1\tAB cd\n10:1\t1\txCdx' ]]; then
+    ok "T381f (?i)ab|CD prefilters both literals in either case, 2 hits, as unfiltered / (?i)ab|CD 對兩個字面字串的任一大小寫預篩，2 筆命中，與未預篩相同"
+else
+    bad "T381f $(print -r -- $_t381_ab | grep -i prefilter | head -1) / 訊息如上"
+fi
+# Only letters fold: with `(?i)x` + backquote + `y` every ASCII line is a
+# non-hit, record 12 (`x@y`) included, so 10 are passed over and nothing is
+# printed.
+# 只有字母會折疊：`(?i)x`、反引號、`y` 下每一行 ASCII 都不命中，包括第 12 筆（`x@y`），所以略過 10 行、什麼都不印。
+_t381_at=$("$CSV2" -contains '(?i)x`y' --regex -debug -i "$TMP/t381" 2>&1)
+if [[ $_t381_at == *"passed over 10 records"* && $_t381_at != *$'\t'* ]]; then
+    ok "T381g only ASCII letters fold: (?i)x + backquote + y passes over the x@y line / 只有 ASCII 字母折疊：(?i)x、反引號、y 略過 x@y 那一行"
+else
+    bad "T381g $(print -r -- $_t381_at | grep -i prefilter | tail -1) / 訊息如上"
+fi
 
 # T229's flag is consumed HERE, not in the block above, because T229 RUNS after
 # that block: its flag is not yet set when the block executes.

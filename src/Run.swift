@@ -1553,29 +1553,55 @@ func runSelect(_ o: Options) throws {
     // 第 16 階段 C 把它延伸到 --regex：當樣式的每一個頂層分支都是純字面字串時（`status=500|ERROR worker-7 `），
     // 一行若一個都不含，就不可能命中。這樣的行只在「全是 ASCII」時才略過，所以非 UTF-8 的行仍會到達比對器、
     // 照舊被拒絕；其他任何樣式——字元類別、錨點、`(?i)`、跳脫——都走完整路徑。
-    let lineSkip: (needles: [[UInt8]], asciiOnly: Bool)? = {
+    //
+    // Phase 17 C admits one flag: a pattern that is exactly `(?i)` followed
+    // by such an alternation searches the literals ASCII case-insensitively.
+    // A literal holding a byte >= 0x80 declines, since ICU folds those by
+    // Unicode rules the byte search does not know. ICU's `(?i)` also matches
+    // `s` to U+017F and `k` to U+212A; a line holding either is not ASCII,
+    // so the ASCII guard above already sends it to the matcher. Any other
+    // flag -- `(?is)`, `(?-i)`, a `(?i)` later in the pattern -- leaves a `(`
+    // in what follows and declines in literalAlternatives.
+    // 第 17 階段 C 接受一個旗標：恰好是 `(?i)` 後面接這種交替的樣式，以 ASCII 不分大小寫搜尋那些字面字串。
+    // 含 >= 0x80 位元組的字面字串放棄預篩，因為 ICU 依 Unicode 規則折疊它們，位元組搜尋不懂。ICU 的 `(?i)`
+    // 也讓 `s` 對到 U+017F、`k` 對到 U+212A；含這兩者的行都不是 ASCII，上面的 ASCII 守衛已經把它送給比對器。
+    // 其他旗標——`(?is)`、`(?-i)`、樣式後段的 `(?i)`——之後都會留下 `(`，在 literalAlternatives 裡放棄。
+    let lineSkip: (needles: [[UInt8]], asciiOnly: Bool, ignoreCase: Bool)? = {
         guard plan.format == .lines, searching, let s = o.contains, !o.normalize,
               o.searchScope == nil, o.before == 0, o.after == 0,
               lower == 1, upper == Int.max, tailN == nil, builder == nil,
               o.hashCols == nil, o.encryptCols == nil, o.decryptCols == nil,
               Logger.shared.threshold > .trace else { return nil }
         let needles: [[UInt8]]
+        var ignoreCase = false
         if o.regex {
-            guard let alts = literalAlternatives(s) else { return nil }
+            var body = Substring(s)
+            if body.hasPrefix("(?i)") { body = body.dropFirst(4); ignoreCase = true }
+            guard let alts = literalAlternatives(String(body)) else { return nil }
+            if ignoreCase { for n in alts where n.contains(where: { $0 >= 0x80 }) { return nil } }
             needles = alts
         } else {
             needles = [[UInt8](s.utf8)]
         }
         for n in needles where n.isEmpty || n.contains(BYTE_LF) || n.contains(BYTE_CR) { return nil }
-        return (needles, o.regex)
+        return (needles, o.regex, ignoreCase)
     }()
-    if let (needles, asciiOnly) = lineSkip {
-        parser.skipLine = { line in
-            if asciiOnly { for b in line where b >= 0x80 { return false } }
-            for n in needles where bufferContains(line, n) { return false }
-            return true
+    if let (needles, asciiOnly, ignoreCase) = lineSkip {
+        if ignoreCase {
+            let folded = needles.map(FoldedNeedle.init)
+            parser.skipLine = { line in
+                for b in line where b >= 0x80 { return false }
+                for n in folded where bufferContainsFolded(line, n) { return false }
+                return true
+            }
+        } else {
+            parser.skipLine = { line in
+                if asciiOnly { for b in line where b >= 0x80 { return false } }
+                for n in needles where bufferContains(line, n) { return false }
+                return true
+            }
         }
-        Logger.shared.debug("select: .lines prefilter on (\(needles.count) literal\(needles.count == 1 ? "" : "s")); lines without one are counted, not parsed")
+        Logger.shared.debug("select: .lines prefilter on (\(needles.count) literal\(needles.count == 1 ? "" : "s")\(ignoreCase ? ", ASCII case-insensitive" : "")); lines without one are counted, not parsed")
     }
     while !parser.stopped, let chunk = plan.source.next() {
         try parser.feed(chunk)

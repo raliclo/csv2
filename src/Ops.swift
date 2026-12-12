@@ -57,6 +57,57 @@ func bufferContains(_ haystack: UnsafeBufferPointer<UInt8>, _ needle: [UInt8]) -
     }
 }
 
+/// A needle for an ASCII case-insensitive buffer search (Phase 17 C). Built
+/// once from bytes all below 0x80: `lower` is the needle with A-Z folded to
+/// a-z, and `fold` is 0x20 at each letter and 0 elsewhere, so `(h | fold[j])
+/// == lower[j]` holds exactly when h is either case of a letter, or the
+/// same byte at a non-letter. Setting bit 5 of a byte maps only its
+/// uppercase partner onto a lowercase letter, so no other byte passes.
+/// ASCII 不分大小寫緩衝區搜尋用的 needle（第 17 階段 C）。由全部小於 0x80 的位元組建一次：`lower` 是把 A–Z
+/// 折成 a–z 的 needle，`fold` 在字母處是 0x20、其他處是 0，於是 `(h | fold[j]) == lower[j]` 恰好在 h 是該字母
+/// 的任一大小寫、或非字母處的同一位元組時成立。設定第 5 位元只會把大寫的那一個對到小寫字母，其他位元組都過不了。
+struct FoldedNeedle {
+    let lower: [UInt8]
+    let fold: [UInt8]
+    init(_ bytes: [UInt8]) {
+        var l: [UInt8] = [], f: [UInt8] = []
+        l.reserveCapacity(bytes.count); f.reserveCapacity(bytes.count)
+        for b in bytes {
+            let lb = (b >= 0x41 && b <= 0x5A) ? b | 0x20 : b
+            l.append(lb)
+            f.append((lb >= 0x61 && lb <= 0x7A) ? 0x20 : 0)
+        }
+        lower = l; fold = f
+    }
+}
+
+/// bufferContains, ASCII case-insensitively (Phase 17 C). The haystack may
+/// hold any bytes; only an ASCII letter folds, so a non-ASCII byte matches
+/// nothing in the needle (which is all ASCII).
+/// 不分 ASCII 大小寫的 bufferContains（第 17 階段 C）。haystack 可以是任何位元組；只有 ASCII 字母會折疊，
+/// 所以非 ASCII 位元組不會對上 needle（它全是 ASCII）裡的任何東西。
+func bufferContainsFolded(_ haystack: UnsafeBufferPointer<UInt8>, _ needle: FoldedNeedle) -> Bool {
+    let m = needle.lower.count
+    if m == 0 { return true }
+    if m > haystack.count { return false }
+    return needle.lower.withUnsafeBufferPointer { lo in
+        needle.fold.withUnsafeBufferPointer { fo in
+            let first = lo[0], firstFold = fo[0]
+            let last = haystack.count - m
+            var i = 0
+            while i <= last {
+                if haystack[i] | firstFold == first {
+                    var j = 1
+                    while j < m && haystack[i + j] | fo[j] == lo[j] { j += 1 }
+                    if j == m { return true }
+                }
+                i += 1
+            }
+            return false
+        }
+    }
+}
+
 func bytesContain(_ haystack: [UInt8], _ needle: [UInt8]) -> Bool {
     if needle.isEmpty { return true }
     if needle.count > haystack.count { return false }
