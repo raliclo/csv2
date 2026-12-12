@@ -15954,3 +15954,23 @@ file is reported as a wrong script, where T360 skips for a missing `release.zsh`
 
 **修正**：`bfcff60`。T357 與 T359 在被讀的腳本不存在時 `skipt` 並設 `T357_SKIPPED`／`T359_SKIPPED`，計入略過總數，與 T360 相同。
 guest 重跑 0 FAIL，多出的兩個 SKIP 就是這兩項。Fixed in `bfcff60`: both skip when their script is absent, counted like T360.
+
+## UA. `--include-headers` 下，`--regex` 對標頭格的拒絕訊息說「第 0 筆」，而不是「標頭第 0 列」（2026-12-12 發現）
+
+來源：寫第 18 階段 A 的 T383c 時發現。單執行緒路徑（`Run.swift`）先以 `matchesIn(h)` 比對標頭，**之後**才把那一列標成
+`headerRow = i`，所以比對期間 `cellLabel` 看到的是一筆 `number = 0` 的資料紀錄。平行路徑（`Parallel.swift`）在比對前就設好
+`headerRow`，說得對。M4、`19eb1bb`（第 18 階段之前的建置）：
+
+```
+$ printf 'x\xff\n1\n' > nu_h.csv
+$ csv2 -contains q --regex --include-headers -i nu_h.csv
+csv2: record 0, field 1: --regex matches text, and this cell is not UTF-8; ...
+csv2：第 0 筆第 1 欄：--regex 比對的是文字，而這一格不是 UTF-8；...
+rc=1
+```
+
+應該是 `header row 0, field 1` / `標頭第 0 列第 1 欄`，與報告把標頭命中標成 `0a`／`0` 的方式一致。第 18 階段 A 的看門狗訊息
+用的是同一份資訊，所以也會說「第 0 筆」。
+
+Under `--include-headers` the single-threaded search matches a header row before marking it as one, so a refusal
+(and the Phase 18 A timeout) names it "record 0" instead of "header row 0"; the parallel path is right.
