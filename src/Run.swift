@@ -1208,6 +1208,9 @@ func runSelect(_ o: Options) throws {
         o.normalize ? normalizedBytes([UInt8]($0.utf8)) : [UInt8]($0.utf8)
     } ?? []
     let matcher: CellMatcher? = o.contains != nil ? try CellMatcher(o) : nil
+    if matcher?.decidesByBytes == true {
+        Logger.shared.debug("select: --regex is a literal alternation; cells are decided by byte search, not ICU")
+    }
 
     var emitter: RecordEmitter
     if let (_, col) = o.getCell {

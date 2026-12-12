@@ -483,6 +483,9 @@ func runParallelSearch(_ o: Options) throws {
 
     let spans = try planChunks(path: path, from: headEnd, size: st.size)
     Logger.shared.debug("parallel: \(spans.count) chunks, \(workerCount()) workers, chunk \(PARALLEL_CHUNK_BYTES) bytes")
+    if o.regex, try CellMatcher(o).decidesByBytes {
+        Logger.shared.debug("parallel: --regex is a literal alternation; cells are decided by byte search, not ICU")
+    }
 
     let outSink = try makeSink(o)
     var aborted = true

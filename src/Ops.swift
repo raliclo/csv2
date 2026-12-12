@@ -273,6 +273,13 @@ final class CellMatcher {
     private let needle: [UInt8]
     private let regex: NSRegularExpression?
     private let normalize: Bool
+    /// The literals of a `--regex` that is a pure literal alternation, decided
+    /// by byte search instead of ICU (Phase 17 D); nil for any other pattern.
+    /// `--regex` 為純字面交替時的那些字面字串，以位元組搜尋判定而不經 ICU（第 17 階段 D）；其他樣式為 nil。
+    private let literals: [[UInt8]]?
+    /// True when `literals` is in force, for the -debug line the callers print.
+    /// `literals` 生效時為 true，供呼叫端印出 -debug 訊息。
+    var decidesByBytes: Bool { literals != nil }
 
     /// Plain values, not Options, so a parallel worker can capture them.
     /// 用單純的值而不是 Options，讓平行 worker 可以捕捉它們。
@@ -281,8 +288,10 @@ final class CellMatcher {
         if isRegex {
             regex = try CellMatcher.compile(s)
             needle = []
+            literals = literalAlternatives(s)
         } else {
             regex = nil
+            literals = nil
             needle = normalize ? normalizedBytes([UInt8](s.utf8)) : [UInt8](s.utf8)
         }
     }
@@ -313,11 +322,37 @@ final class CellMatcher {
         guard let regex else {
             return bytesContain(normalize ? normalizedBytes(value) : value, needle)
         }
+        // Phase 17 D. A literal alternative matches exactly its own code
+        // points and the matcher only asks WHETHER a cell matches, so ICU's
+        // answer is "the decoded text contains one of the literals" -- which
+        // order it tries them in, and overlaps, cannot change a yes or no.
+        // On valid UTF-8 that is byte containment: a literal's first byte is
+        // never a continuation byte, so a byte hit cannot start inside a
+        // character. An all-ASCII cell is valid UTF-8 and decodes to itself.
+        // Any other cell is decoded exactly as before, so a non-UTF-8 one is
+        // refused with the same message, and the byte search is used only if
+        // decoding returned the cell's own bytes: Foundation drops a leading
+        // U+FEFF (TY), and such a cell still goes to ICU, as before.
+        // --normalize is refused with --regex, so it cannot reach here.
+        // 第 17 階段 D。字面分支恰好比對它自己的碼點，而比對器只問一格「有沒有」命中，所以 ICU 的答案就是
+        // 「解碼後的文字含其中一個字面字串」——它嘗試的順序與重疊都改變不了是或否。在合法的 UTF-8 上，這等於
+        // 位元組包含：字面字串的第一個位元組絕不是延續位元組，所以位元組命中不會從字元中間開始。全為 ASCII 的格
+        // 是合法 UTF-8，解碼結果就是它自己。其他格照舊解碼，所以非 UTF-8 的格以同樣的訊息被拒絕；而且只有在
+        // 解碼結果等於原始位元組時才用位元組搜尋：Foundation 會丟掉開頭的 U+FEFF（TY），這樣的格照舊交給 ICU。
+        // --normalize 與 --regex 不能併用，所以到不了這裡。
+        if let literals {
+            var ascii = true
+            for b in value where b >= 0x80 { ascii = false; break }
+            if ascii { return literals.contains { bytesContain(value, $0) } }
+        }
         guard let text = String(bytes: value, encoding: .utf8) else {
             let where_ = at()
             throw fault(
                 "\(where_.en): --regex matches text, and this cell is not UTF-8; decoding it with U+FFFD would decide a hit on bytes that are not in the file. Search it without --regex, or read it with -get",
                 "\(where_.zh)：--regex 比對的是文字，而這一格不是 UTF-8；以 U+FFFD 解碼，等於拿檔案裡不存在的位元組決定命中。請不加 --regex 搜尋，或用 -get 讀它")
+        }
+        if let literals, text.utf8.elementsEqual(value) {
+            return literals.contains { bytesContain(value, $0) }
         }
         // utf16.count, not `as NSString`: that bridge does not exist in
         // swift-corelibs-foundation on Linux and Windows.
