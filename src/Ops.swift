@@ -34,29 +34,6 @@ func literalAlternatives(_ pattern: String) -> [[UInt8]]? {
     return out.isEmpty ? nil : out
 }
 
-/// bytesContain over a buffer the parser lends, without copying the line out
-/// (Phase 16 B). Same answer as bytesContain for the same bytes.
-/// 對解析器借出的緩衝區做 bytesContain，不把那一行複製出來（第 16 階段 B）。同樣的位元組，答案與 bytesContain 相同。
-func bufferContains(_ haystack: UnsafeBufferPointer<UInt8>, _ needle: [UInt8]) -> Bool {
-    if needle.isEmpty { return true }
-    let m = needle.count
-    if m > haystack.count { return false }
-    return needle.withUnsafeBufferPointer { nd in
-        let first = nd[0]
-        let last = haystack.count - m
-        var i = 0
-        while i <= last {
-            if haystack[i] == first {
-                var j = 1
-                while j < m && haystack[i + j] == nd[j] { j += 1 }
-                if j == m { return true }
-            }
-            i += 1
-        }
-        return false
-    }
-}
-
 func bytesContain(_ haystack: [UInt8], _ needle: [UInt8]) -> Bool {
     if needle.isEmpty { return true }
     if needle.count > haystack.count { return false }

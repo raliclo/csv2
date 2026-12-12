@@ -663,30 +663,52 @@ public final class RecordParser {
         // 的引號；在 .quoted 中，引號、LF、CR 之外的一切。這樣的位元組不會結束欄位或紀錄、不會改變 `line`，
         // 所以紀錄、位移、行號與錯誤都與逐位元組的迴圈相同。掃描讀的是區域緩衝區，不付每次存取的獨佔檢查——
         // 那佔了一次解析約 45%（`sample`，M4，2026-12-09）。
+        let pf = format == .lines ? prefilter : nil
         try bytes.withUnsafeBufferPointer { buf in
             let n = buf.count
             var i = 0
+            // Next needle start per needle, and next stop byte, at or after
+            // the point last searched; -1 = not searched yet, n = none.
+            // 每個 needle 下一個起點，以及下一個停止位元組，皆不早於上次搜尋處；-1 = 尚未搜尋，n = 沒有。
+            var nextHit = [Int](repeating: -1, count: pf?.needles.count ?? 0)
+            var nextStop = -1
             while i < n {
-                // Phase 16 B: a whole `.lines` record the caller says cannot
-                // match is counted and passed over without being built. Only
-                // at a record's first byte, only with its LF in this buffer,
-                // and never for a line holding a CR (the CR checks stay on
-                // the byte-by-byte path).
-                // 第 16 階段 B：呼叫端說不可能命中的整筆 `.lines` 紀錄，只計數、不建立就略過。只在紀錄的
-                // 第一個位元組、只在它的 LF 位於這個緩衝區內，且絕不用於含 CR 的行（CR 的檢查留在逐位元組路徑上）。
-                if let skip = skipLine, format == .lines, !pendingCR, state == .fieldStart,
+                // Phase 17 B: at a record's first byte, find the next needle
+                // in the rest of the chunk before looking at lines at all,
+                // and also the next byte that keeps a line on the per-line
+                // path (a CR; under --regex a byte >= 0x80). Every complete
+                // line before both of them holds no needle and no such byte,
+                // which is exactly the set of lines the per-line skip of
+                // Phase 16 B passed over, so they are counted and passed over
+                // in bulk. The line holding the hit or the byte, and a line
+                // whose LF is not in this chunk, take the ordinary path.
+                // Positions found stay valid until `i` passes them, so each
+                // needle and the byte scan cover the chunk about once.
+                // 第 17 階段 B：在紀錄的第一個位元組，先在這一塊剩下的部分找下一個 needle，再看行；也找下一個
+                // 「讓一行留在逐行路徑上」的位元組（CR；--regex 下 >= 0x80）。在兩者之前的每一個完整行都不含
+                // needle、也不含那種位元組，正是第 16 階段 B 逐行略過的那些行，所以批次計數、略過。含命中或該
+                // 位元組的那一行，以及 LF 不在這一塊裡的行，走一般路徑。找到的位置在 `i` 越過它之前都有效，
+                // 所以每個 needle 與位元組掃描大約只走這一塊一次。
+                if let pf, let base = buf.baseAddress, !pendingCR, state == .fieldStart,
                    !recordDirty, fields.isEmpty {
-                    var k = i
-                    var sawCR = false
-                    while k < n {
-                        let b = buf[k]
-                        if b == BYTE_LF { break }
-                        if b == BYTE_CR { sawCR = true }
-                        k += 1
+                    var limit = n
+                    for k in 0 ..< nextHit.count {
+                        if nextHit[k] < i { nextHit[k] = pf.needles[k].first(in: base, from: i, to: n) }
+                        if nextHit[k] < limit { limit = nextHit[k] }
                     }
-                    if k < n && !sawCR && skip(UnsafeBufferPointer(rebasing: buf[i..<k])) {
-                        skipRecord(length: k - i)
-                        i = k + 1
+                    if nextStop < i { nextStop = pf.firstStop(in: base, from: i, to: n) }
+                    if nextStop < limit { limit = nextStop }
+                    var count = 0
+                    var lastLF = -1
+                    var s = i
+                    while s < limit, let q = Platform.firstByte(BYTE_LF, in: base + s, count: limit - s) {
+                        count += 1
+                        lastLF = s + q
+                        s = lastLF + 1
+                    }
+                    if count > 0 {
+                        skipRecords(count, bytes: lastLF + 1 - i)
+                        i = lastLF + 1
                         continue
                     }
                 }
@@ -705,30 +727,31 @@ public final class RecordParser {
         }
     }
 
-    /// Phase 16 B. Set by a search on a `.lines` input: given a line's bytes
-    /// (no LF, no CR), true means no record holding exactly those bytes can be
-    /// part of the output. Such a record is counted and its bytes passed over;
-    /// the sink never sees it. The caller decides when that is safe -- see
-    /// `lineSkip` in Run.swift.
-    /// 第 16 階段 B。由 `.lines` 輸入上的搜尋設定：給定一行的位元組（不含 LF、CR），回傳 true 表示「恰好是這些
-    /// 位元組的紀錄不可能出現在輸出裡」。這樣的紀錄只計數、略過它的位元組；sink 永遠看不到它。何時安全由呼叫端
-    /// 決定——見 Run.swift 的 `lineSkip`。
-    var skipLine: ((UnsafeBufferPointer<UInt8>) -> Bool)?
+    /// Phase 16 B, searched as in Phase 17 B. Set by a search on a `.lines`
+    /// input: a line (no LF, no CR, and when `asciiOnly` all ASCII) holding
+    /// none of the needles cannot be part of the output. Such a record is
+    /// counted and its bytes passed over; the sink never sees it. The caller
+    /// decides when that is safe -- see `lineSkip` in Run.swift.
+    /// 第 16 階段 B，以第 17 階段 B 的方式搜尋。由 `.lines` 輸入上的搜尋設定：一行（不含 LF、CR，`asciiOnly`
+    /// 時全為 ASCII）若一個 needle 都不含，就不可能出現在輸出裡。這樣的紀錄只計數、略過它的位元組；sink 永遠
+    /// 看不到它。何時安全由呼叫端決定——見 Run.swift 的 `lineSkip`。
+    var prefilter: LinePrefilter?
     private(set) var linesSkipped = 0
 
-    /// What consume() and endRecord() do for an LF-terminated `.lines` record
-    /// of `length` plain bytes, without building the record or calling the
-    /// sink: the same offset, line, record count and terminator state.
-    /// consume() 與 endRecord() 對一筆「`length` 個普通位元組、以 LF 結尾」的 `.lines` 紀錄所做的事，但不建立紀錄、
-    /// 不呼叫 sink：同樣的位移、行號、紀錄數與終止符狀態。
-    private func skipRecord(length: Int) {
+    /// What consume() and endRecord() do for `count` LF-terminated `.lines`
+    /// records of plain bytes, `bytes` long with their LFs, without building
+    /// them or calling the sink: the same offset, line, record count and
+    /// terminator state as `count` records parsed one by one.
+    /// consume() 與 endRecord() 對 `count` 筆「普通位元組、以 LF 結尾」的 `.lines` 紀錄（連同 LF 共 `bytes`
+    /// 個位元組）所做的事，但不建立紀錄、不呼叫 sink：位移、行號、紀錄數與終止符狀態，都與逐筆解析相同。
+    private func skipRecords(_ count: Int, bytes: Int) {
         sawLF = true
-        lfCount += 1
+        lfCount += count
         lastTerminatorWasCRLF = false
-        line += 1
-        offset += length + 1
-        recordsEmitted += 1
-        linesSkipped += 1
+        line += count
+        offset += bytes
+        recordsEmitted += count
+        linesSkipped += count
         recOffset = offset
         recLine = line
     }
@@ -1234,6 +1257,131 @@ public final class RecordParser {
         }
         endedWithoutNewline = true
         try endRecord()
+    }
+}
+
+// ---------------------------------------------------------------------
+// MARK: - .lines prefilter search / .lines 預篩的搜尋
+// ---------------------------------------------------------------------
+
+/// How common a byte is in text and logs, higher = more common (Phase 17 B).
+/// Fixed, not measured on the input: it only picks which byte of a needle
+/// memchr looks for, so a poor guess costs time and never changes a result.
+/// Letters follow English letter frequency, capitals far rarer than lower
+/// case; digits are common in logs, 0-2 most; space is the most common;
+/// punctuation and control bytes are rare; UTF-8 bytes are middling.
+/// 一個位元組在文字與 log 裡多常見，愈大愈常見（第 17 階段 B）。固定的，不是在輸入上量的：它只決定 memchr 要找
+/// needle 的哪一個位元組，所以猜錯只花時間、從不改變結果。字母依英文字母頻率，大寫遠少於小寫；數字在 log 裡常見，
+/// 0–2 最多；空白最常見；標點與控制字元少見；UTF-8 位元組居中。
+let byteCommonness: [UInt8] = {
+    var t = [UInt8](repeating: 2, count: 256)
+    let lower: [(Character, UInt8)] = [
+        ("e", 250), ("t", 180), ("a", 165), ("o", 155), ("i", 145), ("n", 140), ("s", 130),
+        ("h", 120), ("r", 120), ("d", 85), ("l", 80), ("c", 60), ("u", 58), ("m", 50),
+        ("w", 45), ("f", 45), ("g", 40), ("y", 40), ("p", 38), ("b", 30), ("v", 20),
+        ("k", 15), ("j", 4), ("x", 4), ("q", 3), ("z", 2)]
+    for (c, f) in lower {
+        let b = c.asciiValue!
+        t[Int(b)] = f
+        t[Int(b - 32)] = f / 16 + 1
+    }
+    for d in UInt8(ascii: "0") ... UInt8(ascii: "9") { t[Int(d)] = 14 }
+    t[Int(UInt8(ascii: "0"))] = 30
+    t[Int(UInt8(ascii: "1"))] = 28
+    t[Int(UInt8(ascii: "2"))] = 24
+    t[0x20] = 255
+    t[0x09] = 40
+    for (c, f) in [(".", 40), (",", 35), ("-", 25), ("/", 20), (":", 20), ("\"", 15), ("_", 12),
+                   ("=", 12), ("'", 12), ("(", 8), (")", 8)] as [(Character, UInt8)] {
+        t[Int(c.asciiValue!)] = f
+    }
+    for b in 0x80 ... 0xBF { t[b] = 30 }
+    for b in 0xC2 ... 0xF4 { t[b] = 20 }
+    return t
+}()
+
+/// One needle of a `.lines` prefilter, with the two bytes the search looks
+/// at before comparing the rest (Phase 17 B).
+/// `.lines` 預篩的一個 needle，以及搜尋在比對其餘之前先看的兩個位元組（第 17 階段 B）。
+struct PrefilterNeedle {
+    let bytes: [UInt8]
+    /// The rarest byte's index, which memchr looks for, and the second
+    /// rarest's (equal to `rare` for a one-byte needle).
+    /// 最少見位元組的索引（memchr 找它），以及第二少見的（單一位元組的 needle 時等於 `rare`）。
+    let rare: Int
+    let second: Int
+
+    init(_ bytes: [UInt8]) {
+        precondition(!bytes.isEmpty)
+        self.bytes = bytes
+        let order = bytes.indices.sorted { (byteCommonness[Int(bytes[$0])], $0) < (byteCommonness[Int(bytes[$1])], $1) }
+        rare = order[0]
+        second = order.count > 1 ? order[1] : order[0]
+    }
+
+    /// The start of the first occurrence lying wholly in `base[from..<to]`,
+    /// or `to` when there is none.
+    /// 完全落在 `base[from..<to]` 內的第一次出現的起點；沒有則為 `to`。
+    func first(in base: UnsafePointer<UInt8>, from: Int, to: Int) -> Int {
+        let m = bytes.count
+        if to - from < m { return to }
+        let rb = bytes[rare], sb = bytes[second], d2 = second - rare
+        let lastProbe = to - m + rare
+        return bytes.withUnsafeBufferPointer { nd in
+            var s = from + rare
+            while s <= lastProbe {
+                guard let q = Platform.firstByte(rb, in: base + s, count: lastProbe - s + 1) else { return to }
+                let p = s + q
+                if base[p + d2] == sb && Platform.bytesEqual(base + (p - rare), nd.baseAddress!, count: m) {
+                    return p - rare
+                }
+                s = p + 1
+            }
+            return to
+        }
+    }
+}
+
+/// What RecordParser.feed() needs to pass over `.lines` records in bulk
+/// (Phase 17 B): the needles, and whether a line must also be all ASCII to be
+/// skipped (--regex, so that a non-UTF-8 line reaches the matcher).
+/// RecordParser.feed() 批次略過 `.lines` 紀錄所需的東西（第 17 階段 B）：needle，以及一行是否還得全為 ASCII
+/// 才能略過（--regex，讓非 UTF-8 的行到達比對器）。
+struct LinePrefilter {
+    let needles: [PrefilterNeedle]
+    let asciiOnly: Bool
+
+    init(needles: [[UInt8]], asciiOnly: Bool) {
+        self.needles = needles.map(PrefilterNeedle.init)
+        self.asciiOnly = asciiOnly
+    }
+
+    /// The first byte in `base[from..<to]` that keeps its line on the
+    /// per-line path: a CR, and under `asciiOnly` also a byte >= 0x80; `to`
+    /// when there is none.
+    /// `base[from..<to]` 中第一個讓所在的行留在逐行路徑上的位元組：CR，`asciiOnly` 時還有 >= 0x80 的位元組；
+    /// 沒有則為 `to`。
+    func firstStop(in base: UnsafePointer<UInt8>, from: Int, to: Int) -> Int {
+        if !asciiOnly {
+            guard let q = Platform.firstByte(BYTE_CR, in: base + from, count: to - from) else { return to }
+            return from + q
+        }
+        var j = from
+        let lo: UInt64 = 0x0101_0101_0101_0101
+        let hi: UInt64 = 0x8080_8080_8080_8080
+        let cr: UInt64 = 0x0D0D_0D0D_0D0D_0D0D
+        while j + 8 <= to {
+            let w = UnsafeRawPointer(base + j).loadUnaligned(as: UInt64.self)
+            let x = w ^ cr
+            if (w | ((x &- lo) & ~x)) & hi != 0 { break }
+            j += 8
+        }
+        while j < to {
+            let b = base[j]
+            if b >= 0x80 || b == BYTE_CR { return j }
+            j += 1
+        }
+        return to
     }
 }
 
