@@ -15914,3 +15914,22 @@ file -- `^ab$` matches a cell holding `EF BB BF a b`, and `\x{FEFF}` misses it. 
 too; `-get` does not. Not fixed. Phase 17 D copies the behaviour on purpose: the byte search is used only
 when the decoded UTF-8 equals the cell's bytes, and any other cell still goes to ICU, so this entry behaves
 the same before and after D, whatever each platform's Foundation does.
+
+## TZ. T357a／T359／T359e 在 Linux guest 的 payload 裡失敗：被測的腳本不在 payload 中，測試卻沒有像 T360 那樣略過（2026-12-12 發現）
+
+來源：2026-12-12 `ca4c13e`（第 17 階段整合後）以 `sos/test_submodules/run_csv2_test.zsh` 在 aarch64 Linux guest 跑完整測試，
+有三項失敗，外層 `[FAIL] suite passes in the guest`。這三項與第 17 階段無關（T373–T382 在 guest 全數通過）：
+
+```
+FAIL  T357a publish_matrix.zsh no longer sets the EXIT trap this case is about; update T357 / ...
+cat: can't open '/workspace/csv2/publish_matrix.zsh': No such file or directory
+FAIL  T359 off Windows it changes nothing / ... (got 'zsh:source:1: no such file or directory: /workspace/csv2/swift_windows_env.zsh SDKROOT=old', want '/c/gone/Programs/Swift/Runtimes/6.4.1/usr/bin SDKROOT=old')
+FAIL  T359e --help prints the header and exits 0 / ... (got '127 0', want '0 1')
+```
+
+**成因**：`run_csv2_test.zsh` 的 payload 是 `tar -cf $payload src compile_csv2_linux.zsh compile_csv2.zsh compile_csv2_win.bat install.zsh test verifications README.md README.zh-TW.md`，
+不含 `publish_matrix.zsh` 與 `swift_windows_env.zsh`。T360 對不在樹裡的 `release.zsh` 會 `skipt` 並設 `T360_SKIPPED`，T357 與 T359 卻直接讀那兩支腳本，
+把「檔案不在」報成「腳本的行為錯了」。
+
+The guest payload carries neither `publish_matrix.zsh` nor `swift_windows_env.zsh`; T357 and T359 read them without checking, so a missing
+file is reported as a wrong script, where T360 skips for a missing `release.zsh`.
