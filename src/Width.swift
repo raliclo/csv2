@@ -263,7 +263,7 @@ enum DisplayWidth {
     /// 非 UTF-8 的位元組根本沒有顯示寬度。退回以位元組數計，可避免欄位塌掉，
     /// 而且是寫明的，不是靜默的錯誤。
     static func of(_ bytes: [UInt8]) -> Int {
-        guard let s = String(bytes: bytes, encoding: .utf8) else { return bytes.count }
+        guard let s = decodeUTF8(bytes) else { return bytes.count }
         return of(s)
     }
 

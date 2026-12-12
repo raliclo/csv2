@@ -78,6 +78,7 @@ func validateEnvironment() throws {
     _ = try envInt("CSV2_MAX_BUFFER_RECORDS", default: 1, min: 1)
     _ = try envInt("CSV2_INDEX_MIN_BYTES", default: 0, min: 0)
     _ = try envInt("CSV2_MD_MAX_BYTES", default: 16 * 1024 * 1024, min: 1)
+    _ = try envInt("CSV2_REGEX_TIME_LIMIT_MS", default: 5000, min: 1)
 }
 
 // lineEscape and reportEscape live here, not in Ops.swift: their callers are Core.swift, the
@@ -610,7 +611,7 @@ enum JSONOut {
     /// `\ud83d\ude00` 短。只跳脫 JSON 真正要求的控制字元。有 `asciiOnly` 時，U+007E 以上的
     /// 每一個 scalar 也都會被跳脫，超過 U+FFFF 的寫成代理對。
     static func string(_ bytes: [UInt8], asciiOnly: Bool) -> String {
-        let s = String(bytes: bytes, encoding: .utf8) ?? String(decoding: bytes, as: UTF8.self)
+        let s = decodeUTF8(bytes) ?? String(decoding: bytes, as: UTF8.self)
         var out = "\""
         for ch in s.unicodeScalars {
             switch ch {
@@ -675,7 +676,7 @@ enum MarkdownOut {
     /// 「退格會移動游標」的終端機上會算繪成 `MIT`，rc=0，而 `-get` 交還的仍是真正的位元組。
     /// `--pretty` 只是碰巧因欄寬而讓這個 payload 露餡，那是對齊的意外，不是防線。
     static func cell(_ bytes: [UInt8]) -> String {
-        var s = String(bytes: bytes, encoding: .utf8) ?? String(decoding: bytes, as: UTF8.self)
+        var s = decodeUTF8(bytes) ?? String(decoding: bytes, as: UTF8.self)
         s = s.replacingOccurrences(of: "\\", with: "\\\\")
         s = s.replacingOccurrences(of: "|", with: "\\|")
         // A literal `<br>` in a VALUE, escaped before the newlines become one.

@@ -423,6 +423,12 @@ because a pattern matches text and decoding the cell with U+FFFD would decide a
 hit on bytes that are not in the file; search it without `--regex`, or read it
 with `-get`. `--regex` with `--normalize` is refused: NFC would rewrite the
 pattern itself as if it were text, so write the pattern to match both forms.
+Some patterns never finish inside ICU (a lazy quantifier on an anchor, such as
+`x?^*?a`) or take exponential time (`(a+)+b`); a cell that takes longer than
+5 seconds ends the run with rc=1, naming the record and field, and is never
+counted as a non-match. A U+FEFF at the start of a cell is data and is
+matched and printed like any other character; only the file's own BOM is
+stripped.
 
 Column names cannot contain `:` because
 that character is reserved by the `r:c` address syntax. The `:hash`, `:hmac:`,
@@ -1133,6 +1139,7 @@ Environment variables used for controlled testing and tuning:
 | `CSV2_PRETTY_MAX_BYTES` | 16 MiB | the DATA CELLS' escaped bytes that `--pretty` may hold |
 | `CSV2_MD_MAX_BYTES` | 16 MiB | the Markdown input FILE's raw bytes |
 | `CSV2_MAX_BUFFER_RECORDS` | 1,000,000 | limit for `-tail` and context buffers |
+| `CSV2_REGEX_TIME_LIMIT_MS` | 5000 | how long one cell may take inside `--regex` before the run fails |
 
 ## Testing and measurements
 

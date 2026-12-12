@@ -20389,10 +20389,11 @@ else
 fi
 # Written answers, so that both sides being wrong in the same way fails too:
 # a prefix pair in either order, an overlap, an astral literal, a cell led by
-# U+FEFF (record 11 does not hold U+FEFF as ICU sees it, record 12 does), and
+# U+FEFF (since Phase 18 B both records 11 and 12 hold it as ICU sees it;
+# before, TY hid record 11's leading one), and
 # the decomposed e + U+0301 that the precomposed é must not match.
 # 寫死的答案，讓兩邊以同樣方式出錯時也會失敗：兩種順序的前綴對、重疊、星際平面字面字串、以 U+FEFF 開頭的格
-# （以 ICU 看，第 11 筆不含 U+FEFF，第 12 筆含），以及預組 é 不得比對到的分解形式 e + U+0301。
+# （第 18 階段 B 起，以 ICU 看第 11 與第 12 筆都含它；之前 TY 藏起了第 11 筆開頭的那一個），以及預組 é 不得比對到的分解形式 e + U+0301。
 _t382_recs() { "$CSV2" -contains "$1" --regex --json -i $TMP/t382.txt | grep -o '"record":[0-9]*' | tr -dc '0-9\n' | tr '\n' ' ' }
 _t382_w=()
 [[ $(_t382_recs 'abc|ab') == '1 11 12 ' ]] || _t382_w+=("abc|ab: $(_t382_recs 'abc|ab')")
@@ -20400,7 +20401,7 @@ _t382_w=()
 [[ $(_t382_recs 'aaa|zz') == '2 ' ]] || _t382_w+=("aaa|zz: $(_t382_recs 'aaa|zz')")
 [[ $(_t382_recs 'zz|aa') == '2 3 ' ]] || _t382_w+=("zz|aa: $(_t382_recs 'zz|aa')")
 [[ $(_t382_recs '😀') == '8 ' ]] || _t382_w+=("emoji: $(_t382_recs '😀')")
-[[ $(_t382_recs $'﻿') == '12 ' ]] || _t382_w+=("FEFF: $(_t382_recs $'﻿')")
+[[ $(_t382_recs $'﻿') == '11 12 ' ]] || _t382_w+=("FEFF: $(_t382_recs $'﻿')")
 [[ $(_t382_recs 'é') == '5 ' ]] || _t382_w+=("é: $(_t382_recs 'é')")
 assert_eq "${(j:; :)_t382_w}" "" \
     "T382c prefix pairs, an overlap, an astral literal, a U+FEFF-led cell and a decomposed é give the written records / 前綴對、重疊、星際平面字面字串、U+FEFF 開頭的格與分解形式的 é 得到寫明的紀錄"
@@ -20421,6 +20422,125 @@ done
 assert_eq "${(j:; :)_t382_nu}" "" \
     "T382d a non-UTF-8 cell is refused exactly as on the ICU path, whether or not it holds a literal / 非 UTF-8 的格被拒絕，與 ICU 路徑完全相同，不論它含不含字面字串"
 unfunction _t382_icu _t382_recs
+
+echo "--- T383: --regex stops a cell that runs past CSV2_REGEX_TIME_LIMIT_MS and names it (Phase 18 A, TX) / T383：--regex 停下超過 CSV2_REGEX_TIME_LIMIT_MS 的一格並指名（第 18 階段 A，TX） ---"
+# TX. `x?^*?a` on a line `x` never returns inside ICU, and `(a+)+b` on forty
+# a's may as well not. A watchdog thread ends the run with the cell named,
+# rc=1 -- never a non-match. Each run is guarded: if the watchdog is gone the
+# case is killed after 30 s and FAILs instead of hanging the suite. (e) keeps
+# an ordinary search unaffected under a short limit; (f) refuses a bad value.
+# TX。`x` 這一行上的 `x?^*?a` 在 ICU 裡永不結束，四十個 a 上的 `(a+)+b` 也差不多。看門狗執行緒會以指名那一格的
+# 錯誤結束這次執行，rc=1——絕不是沒命中。每次執行都有防護：看門狗不見時，30 秒後砍掉並記為 FAIL，而不是讓
+# 整份測試卡住。(e) 確認短時限下一般搜尋不受影響；(f) 拒絕不合法的值。
+_t383_run() {   # _t383_run OUT ARGS... -- stdout+stderr to OUT, prints "rc=N" or "hung"
+    local out=$1; shift
+    CSV2_REGEX_TIME_LIMIT_MS=${_t383_ms:-300} "$CSV2" "$@" > "$out" 2>&1 &
+    local pid=$! k
+    for k in {1..300}; do
+        kill -0 $pid 2>/dev/null || { wait $pid; print -r -- "rc=$?"; return }
+        sleep 0.1
+    done
+    kill -9 $pid 2>/dev/null; wait $pid 2>/dev/null
+    print -r -- "hung"
+}
+printf 'x\n' > "$TMP/t383_x.txt"
+_t383_rc=$(_t383_run "$TMP/t383.out" -contains 'x?^*?a' --regex -i "$TMP/t383_x.txt")
+if [[ $_t383_rc == rc=1 && $(<"$TMP/t383.out") == *"record 1, field 1: --regex did not finish on this cell within 300 ms (CSV2_REGEX_TIME_LIMIT_MS)"* \
+      && $(<"$TMP/t383.out") == *"第 1 筆第 1 欄"* ]]; then
+    ok "T383a x?^*?a on a line x ends with rc=1 naming record 1, field 1 / x 這一行上的 x?^*?a 以 rc=1 結束並指名第 1 筆第 1 欄"
+else
+    bad "T383a $_t383_rc $(head -1 "$TMP/t383.out") / 如上"
+fi
+printf 'id,v\n1,ok\n2,%s\n' "$(printf 'a%.0s' {1..40})" > "$TMP/t383_a.csv"
+_t383_rc=$(_t383_run "$TMP/t383.out" -contains '(a+)+b' --regex --json -i "$TMP/t383_a.csv")
+if [[ $_t383_rc == rc=1 && $(<"$TMP/t383.out") == '{"error":{"code":'*'"message":"record 2, field 2: --regex did not finish'* ]]; then
+    ok "T383b catastrophic backtracking is stopped too, reported as a JSON error under --json, naming record 2, field 2 / 災難性回溯同樣被停下，--json 下以 JSON 錯誤回報，指名第 2 筆第 2 欄"
+else
+    bad "T383b $_t383_rc $(head -c 200 "$TMP/t383.out") / 如上"
+fi
+printf 'x\n1\n' > "$TMP/t383_h.csv"
+_t383_rc=$(_t383_run "$TMP/t383.out" -contains 'x?^*?a' --regex --include-headers -i "$TMP/t383_h.csv")
+if [[ $_t383_rc == rc=1 && $(<"$TMP/t383.out") == *"header row 0, field 1: --regex did not finish"* ]]; then
+    ok "T383c under --include-headers a header cell is named as a header row / --include-headers 下，標頭的格以標頭列指名"
+else
+    bad "T383c $_t383_rc $(head -1 "$TMP/t383.out") / 如上"
+fi
+# (d) the parallel search: a worker thread is stuck, the watchdog still sees it.
+# (d) 平行搜尋：卡住的是 worker 執行緒，看門狗仍看得到。
+{ for _t383_k in {1..2000}; do print -r -- "line $_t383_k"; done; print -r -- x; } > "$TMP/t383_p.txt"
+_t383_rc=$(CSV2_PARALLEL_MIN_BYTES=0 CSV2_PARALLEL_CHUNK_BYTES=4096 _t383_run "$TMP/t383.out" -contains 'x?^*?a' --regex -i "$TMP/t383_p.txt")
+if [[ $_t383_rc == rc=1 && $(<"$TMP/t383.out") == *"record 2001, field 1: --regex did not finish"* ]]; then
+    ok "T383d the parallel search stops a stuck worker and names record 2001 / 平行搜尋停下卡住的 worker，並指名第 2001 筆"
+else
+    bad "T383d $_t383_rc $(head -1 "$TMP/t383.out") / 如上"
+fi
+_t383_ms=20
+_t383_rc=$(_t383_run "$TMP/t383.out" -contains 'line 1[0-9]{3}$' --regex -i "$TMP/t383_p.txt")
+unset _t383_ms
+_t383_want=$("$CSV2" -contains 'line 1[0-9]{3}$' --regex -i "$TMP/t383_p.txt" 2>&1)
+if [[ $_t383_rc == rc=0 && $(<"$TMP/t383.out") == "$_t383_want" && $(wc -l < "$TMP/t383.out") -eq 1000 ]]; then
+    ok "T383e under a 20 ms limit an ordinary search gives the same 1000 hits as without one / 20 毫秒時限下，一般搜尋得到與沒有時限時相同的 1000 筆"
+else
+    bad "T383e $_t383_rc $(wc -l < "$TMP/t383.out") lines / 如上"
+fi
+_t383_bad=()
+for _t383_v in 0 x -5; do
+    CSV2_REGEX_TIME_LIMIT_MS=$_t383_v "$CSV2" -contains a --regex -i "$TMP/t383_x.txt" >/dev/null 2>&1 && _t383_bad+=("$_t383_v")
+done
+assert_eq "${(j: :)_t383_bad}" "" \
+    "T383f CSV2_REGEX_TIME_LIMIT_MS of 0, x or -5 is refused / CSV2_REGEX_TIME_LIMIT_MS 為 0、x 或 -5 時被拒絕"
+unfunction _t383_run
+unset _t383_rc _t383_k _t383_want _t383_bad _t383_v
+
+echo "--- T384: a U+FEFF at the start of a cell is data, kept by --regex, --json, the report and --normalize (Phase 18 B, TY) / T384：一格開頭的 U+FEFF 是資料，--regex、--json、報告與 --normalize 都保留它（第 18 階段 B，TY） ---"
+# TY. On macOS String(bytes:encoding: .utf8) dropped a leading EF BB BF from
+# any cell, so `^ab$` matched EF BB BF a b, \x{FEFF} missed it, and --json
+# printed it as "ab". The file's own BOM is the parser's and is still
+# stripped (e, as T7).
+# TY。在 macOS 上 String(bytes:encoding: .utf8) 會丟掉任何一格開頭的 EF BB BF，於是 `^ab$` 誤中 EF BB BF a b、
+# \x{FEFF} 漏掉它，--json 把它印成 "ab"。檔案自己的 BOM 屬於解析器，仍被剝除（e，同 T7）。
+_t384_bom=$'\xef\xbb\xbf'
+printf 'h\n\xef\xbb\xbfab\nx\xef\xbb\xbfy\nab\n' > "$TMP/t384.csv"
+assert_eq "$("$CSV2" -contains '^ab$' --regex -i "$TMP/t384.csv" 2>&1; print -r -- "rc=$?")" $'3:1\th\tab\nrc=0' \
+    "T384a ^ab\$ matches only the cell that is exactly ab, not BOM+ab / ^ab\$ 只命中恰好是 ab 的格，不命中 BOM+ab"
+assert_eq "$("$CSV2" -contains '\x{FEFF}' --regex -i "$TMP/t384.csv" 2>&1 | cut -f1)" $'1:1\n2:1' \
+    "T384b \\x{FEFF} finds the U+FEFF at the start of record 1 as well as inside record 2 / \\x{FEFF} 找到第 1 筆開頭與第 2 筆中間的 U+FEFF"
+assert_eq "$("$CSV2" -r --json -i "$TMP/t384.csv" 2>&1 | sed -n 2p)" "{\"record\":1,\"line\":2,\"fields\":{\"h\":\"${_t384_bom}ab\"}}" \
+    "T384c --json keeps the U+FEFF at the start of a value / --json 保留值開頭的 U+FEFF"
+assert_eq "$("$CSV2" -contains ab -i "$TMP/t384.csv" 2>&1 | sed -n 1p)" "1:1"$'\t'"h"$'\t'"${_t384_bom}ab" \
+    "T384d the report prints the cell with its U+FEFF / 報告印出含 U+FEFF 的整格"
+assert_eq "$("$CSV2" -contains "$_t384_bom" --normalize -i "$TMP/t384.csv" 2>&1 | cut -f1)" $'1:1\n2:1' \
+    "T384e --normalize still finds a leading U+FEFF / --normalize 仍找得到開頭的 U+FEFF"
+# The control: the BOM at the start of the FILE is not data (T7).
+# 負控組：檔案開頭的 BOM 不是資料（T7）。
+printf '\xef\xbb\xbfh\nab\n' > "$TMP/t384_f.csv"
+assert_eq "$("$CSV2" -r --json -i "$TMP/t384_f.csv" 2>&1 | sed -n 2p)" '{"record":1,"line":2,"fields":{"h":"ab"}}' \
+    "T384f the file's own BOM is still stripped: the column is h / 檔案自己的 BOM 仍被剝除：欄名是 h"
+unset _t384_bom
+
+echo "--- T385: under --include-headers a header cell is named as a header row in a --regex refusal (UA) / T385：--include-headers 下，--regex 的拒絕訊息以標頭列指名標頭格（UA） ---"
+# UA. The single-threaded search matched a header row before marking it, so
+# a refusal named it "record 0". (b) is the parallel path, which was right.
+# UA。單執行緒的搜尋在標記之前就比對標頭列，所以拒絕訊息說「第 0 筆」。(b) 是平行路徑，本來就對。
+printf 'x\xff\n1\n' > "$TMP/t385.csv"
+_t385=$("$CSV2" -contains q --regex --include-headers -i "$TMP/t385.csv" 2>&1)
+if [[ $? -eq 1 && $_t385 == "csv2: header row 0, field 1: --regex matches text"* && $_t385 == *"標頭第 0 列第 1 欄"* ]]; then
+    ok "T385a a non-UTF-8 header cell is refused as header row 0, field 1 / 非 UTF-8 的標頭格以標頭第 0 列第 1 欄被拒絕"
+else
+    bad "T385a $(print -r -- $_t385 | head -1) / 如上"
+fi
+# A .csv2 (the parallel search declines .csv): forced single-threaded, then
+# parallel; both must name header row 0a.
+# 用 .csv2（平行搜尋不接 .csv）：先強制單執行緒、再平行；兩者都必須指名標頭第 0a 列。
+printf 'x\xff\nstring\n1\n' > "$TMP/t385.csv2"
+_t385=$(CSV2_PARALLEL_MIN_BYTES=999999999 "$CSV2" -contains q --regex --include-headers -i "$TMP/t385.csv2" 2>&1 | head -1)
+_t385p=$(CSV2_PARALLEL_MIN_BYTES=0 "$CSV2" -contains q --regex --include-headers -i "$TMP/t385.csv2" 2>&1 | head -1)
+assert_eq "$_t385|$_t385p" "${_t385p}|${_t385p}" \
+    "T385b the single-threaded and parallel searches name a header cell the same way / 單執行緒與平行搜尋以同樣方式指名標頭格"
+[[ $_t385 == "csv2: header row 0a, field 1:"* ]] \
+    && ok "T385c ... and that name is header row 0a / ……而且那個名字是標頭第 0a 列" \
+    || bad "T385c $_t385 / 如上"
+unset _t385 _t385p
 
 # T229's flag is consumed HERE, not in the block above, because T229 RUNS after
 # that block: its flag is not yet set when the block executes.

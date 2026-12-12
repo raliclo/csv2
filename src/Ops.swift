@@ -4,6 +4,7 @@
 // =====================================================================
 
 import Foundation
+import Synchronization
 
 // ---------------------------------------------------------------------
 // MARK: - Byte search / 位元組搜尋
@@ -280,11 +281,16 @@ final class CellMatcher {
     /// True when `literals` is in force, for the -debug line the callers print.
     /// `literals` 生效時為 true，供呼叫端印出 -debug 訊息。
     var decidesByBytes: Bool { literals != nil }
+    /// Phase 18 A (TX): what the watchdog reads while this matcher is inside
+    /// ICU; nil without --regex.
+    /// 第 18 階段 A（TX）：這個比對器在 ICU 裡時，看門狗讀的東西；沒有 --regex 時為 nil。
+    private let watch: RegexWatch?
 
     /// Plain values, not Options, so a parallel worker can capture them.
     /// 用單純的值而不是 Options，讓平行 worker 可以捕捉它們。
     init(pattern s: String, regex isRegex: Bool, normalize: Bool) throws {
         self.normalize = normalize
+        watch = isRegex ? RegexWatchdog.register() : nil
         if isRegex {
             regex = try CellMatcher.compile(s)
             needle = []
@@ -318,7 +324,8 @@ final class CellMatcher {
     /// `at` names the cell for the refusal of a non-UTF-8 value; it is built
     /// only on that path.
     /// `at` 只在拒絕非 UTF-8 值時用來指名那一格；只有在那條路徑上才會組出來。
-    func matches(_ value: [UInt8], at: @autoclosure () -> (en: String, zh: String)) throws -> Bool {
+    func matches(_ value: [UInt8], record r: Record, field i: Int, headerRows: Int) throws -> Bool {
+        let at = { cellLabel(r, field: i, headerRows: headerRows) }
         guard let regex else {
             return bytesContain(normalize ? normalizedBytes(value) : value, needle)
         }
@@ -328,37 +335,138 @@ final class CellMatcher {
         // order it tries them in, and overlaps, cannot change a yes or no.
         // On valid UTF-8 that is byte containment: a literal's first byte is
         // never a continuation byte, so a byte hit cannot start inside a
-        // character. An all-ASCII cell is valid UTF-8 and decodes to itself.
-        // Any other cell is decoded exactly as before, so a non-UTF-8 one is
-        // refused with the same message, and the byte search is used only if
-        // decoding returned the cell's own bytes: Foundation drops a leading
-        // U+FEFF (TY), and such a cell still goes to ICU, as before.
+        // character. An all-ASCII cell is valid UTF-8 and decodes to itself;
+        // any other cell is decoded first, so a non-UTF-8 one is refused
+        // with the same message. Since Phase 18 B the decode keeps every
+        // byte, a leading U+FEFF included, so a valid cell's text is its bytes.
         // --normalize is refused with --regex, so it cannot reach here.
         // 第 17 階段 D。字面分支恰好比對它自己的碼點，而比對器只問一格「有沒有」命中，所以 ICU 的答案就是
         // 「解碼後的文字含其中一個字面字串」——它嘗試的順序與重疊都改變不了是或否。在合法的 UTF-8 上，這等於
         // 位元組包含：字面字串的第一個位元組絕不是延續位元組，所以位元組命中不會從字元中間開始。全為 ASCII 的格
-        // 是合法 UTF-8，解碼結果就是它自己。其他格照舊解碼，所以非 UTF-8 的格以同樣的訊息被拒絕；而且只有在
-        // 解碼結果等於原始位元組時才用位元組搜尋：Foundation 會丟掉開頭的 U+FEFF（TY），這樣的格照舊交給 ICU。
-        // --normalize 與 --regex 不能併用，所以到不了這裡。
+        // 解碼結果就是它自己；其他格先解碼，所以非 UTF-8 的格以同樣的訊息被拒絕。第 18 階段 B 起解碼保留每一個
+        // 位元組（包括開頭的 U+FEFF），所以合法的格，其文字就是它的位元組。--normalize 與 --regex 不能併用，到不了這裡。
         if let literals {
             var ascii = true
             for b in value where b >= 0x80 { ascii = false; break }
             if ascii { return literals.contains { bytesContain(value, $0) } }
         }
-        guard let text = String(bytes: value, encoding: .utf8) else {
+        guard let text = decodeUTF8(value) else {
             let where_ = at()
             throw fault(
                 "\(where_.en): --regex matches text, and this cell is not UTF-8; decoding it with U+FFFD would decide a hit on bytes that are not in the file. Search it without --regex, or read it with -get",
                 "\(where_.zh)：--regex 比對的是文字，而這一格不是 UTF-8；以 U+FFFD 解碼，等於拿檔案裡不存在的位元組決定命中。請不加 --regex 搜尋，或用 -get 讀它")
         }
-        if let literals, text.utf8.elementsEqual(value) {
+        if let literals {
             return literals.contains { bytesContain(value, $0) }
         }
+        // Phase 18 A (TX). Some patterns never finish inside ICU
+        // (`x?^*?a` on `x`), and catastrophic backtracking (`(a+)+b`) may as
+        // well not. ICU cannot be interrupted from Swift, so a watchdog thread
+        // watches this matcher: a cell that stays inside firstMatch past
+        // CSV2_REGEX_TIME_LIMIT_MS ends the run with an error naming it.
+        // Running out is an error, never a non-match: that would be a wrong
+        // answer that reads like one. The cost here is a few relaxed atomic
+        // stores per cell; `.reportProgress`, which would let the block stop
+        // ICU, made ICU-bound searches 3.3x slower (1.77 s -> 5.88 s).
+        // 第 18 階段 A（TX）。有些樣式在 ICU 裡永遠跑不完（`x` 上的 `x?^*?a`），災難性回溯（`(a+)+b`）也差不多。
+        // Swift 無法中斷 ICU，所以由一條看門狗執行緒看著這個比對器：在 firstMatch 裡待超過
+        // CSV2_REGEX_TIME_LIMIT_MS 的一格，會以指名它的錯誤結束這次執行。超時是錯誤，絕不是沒命中——那會是一個
+        // 讀起來像答案的錯誤答案。這裡的成本是每格幾次 relaxed 原子寫入；能讓 block 停下 ICU 的
+        // `.reportProgress` 會讓經過 ICU 的搜尋慢 3.3 倍（1.77 秒 -> 5.88 秒）。
         // utf16.count, not `as NSString`: that bridge does not exist in
         // swift-corelibs-foundation on Linux and Windows.
         // 用 utf16.count 而不是 `as NSString`：Linux 與 Windows 的 swift-corelibs-foundation 沒有那個橋接。
+        if let watch {
+            watch.number.store(r.headerRow.map { -($0 + 1) } ?? r.number, ordering: .relaxed)
+            watch.field.store(i, ordering: .relaxed)
+            watch.headerRows.store(headerRows, ordering: .relaxed)
+            watch.generation.add(1, ordering: .relaxed)
+            watch.busy.store(true, ordering: .relaxed)
+        }
+        defer { watch?.busy.store(false, ordering: .relaxed) }
         return regex.firstMatch(in: text, options: [],
                                 range: NSRange(location: 0, length: text.utf16.count)) != nil
+    }
+}
+
+/// Phase 18 A (TX). What one CellMatcher publishes for the watchdog: which
+/// cell it is on, whether it is inside ICU, and a counter that moves with
+/// every cell, so a cell that has not moved for the whole limit is stuck.
+/// 第 18 階段 A（TX）。一個 CellMatcher 給看門狗看的東西：正在哪一格、是否在 ICU 裡，以及每一格都會前進的
+/// 計數器——整個時限內都沒前進的一格就是卡住了。
+final class RegexWatch: Sendable {
+    let generation = Atomic<Int>(0)
+    let busy = Atomic<Bool>(false)
+    /// The record number, or -(header row + 1) for a header row.
+    /// 紀錄號；標頭列則是 -(標頭列 + 1)。
+    let number = Atomic<Int>(0)
+    let field = Atomic<Int>(0)
+    let headerRows = Atomic<Int>(0)
+}
+
+/// Phase 18 A (TX). One thread for the whole process, started with the first
+/// `--regex` matcher (the parallel search makes one per worker). It polls
+/// every registered matcher; one that has stayed busy on the same cell for
+/// CSV2_REGEX_TIME_LIMIT_MS (default 5000) is reported as main() reports any
+/// error, its temp file is removed, and the process exits 1. Exiting is the
+/// only way out: the matcher's thread is inside ICU and never comes back.
+/// 第 18 階段 A（TX）。整個行程一條執行緒，在第一個 `--regex` 比對器建立時啟動（平行搜尋每個 worker 一個）。
+/// 它輪詢每一個登記的比對器；在同一格上忙了 CSV2_REGEX_TIME_LIMIT_MS（預設 5000）的，會像 main() 回報任何錯誤
+/// 那樣被回報，刪掉它的暫存檔，並以 1 結束行程。結束行程是唯一的出路：比對器的執行緒在 ICU 裡，永遠不會回來。
+enum RegexWatchdog {
+    private static let watches = Mutex<[RegexWatch]>([])
+    private static let started = Atomic<Bool>(false)
+
+    static func register() -> RegexWatch {
+        let w = RegexWatch()
+        watches.withLock { $0.append(w) }
+        if started.compareExchange(expected: false, desired: true, ordering: .acquiringAndReleasing).exchanged {
+            // validateEnvironment() has already refused a bad value.
+            // validateEnvironment() 已經拒絕了不合法的值。
+            let limitMs = (try? envInt("CSV2_REGEX_TIME_LIMIT_MS", default: 5000, min: 1)) ?? 5000
+            let t = Thread { run(limitMs: limitMs) }
+            t.stackSize = 1 << 20
+            t.start()
+        }
+        return w
+    }
+
+    private static func run(limitMs: Int) -> Never {
+        let tickMs = max(1, min(100, limitMs / 4))
+        var seen: [ObjectIdentifier: (generation: Int, stuckMs: Int)] = [:]
+        while true {
+            Thread.sleep(forTimeInterval: Double(tickMs) / 1000)
+            for w in watches.withLock({ $0 }) {
+                let id = ObjectIdentifier(w)
+                let g = w.generation.load(ordering: .relaxed)
+                guard w.busy.load(ordering: .relaxed) else { seen[id] = nil; continue }
+                if let prev = seen[id], prev.generation == g {
+                    let stuck = prev.stuckMs + tickMs
+                    if stuck >= limitMs { stop(w, limitMs: limitMs) }
+                    seen[id] = (g, stuck)
+                } else {
+                    seen[id] = (g, 0)
+                }
+            }
+        }
+    }
+
+    private static func stop(_ w: RegexWatch, limitMs: Int) -> Never {
+        let n = w.number.load(ordering: .relaxed)
+        let f = w.field.load(ordering: .relaxed) + 1
+        let where_: (en: String, zh: String)
+        if n < 0 {
+            let hr = -n - 1
+            let row = w.headerRows.load(ordering: .relaxed) > 1 ? "0\(hr == 0 ? "a" : "b")" : "0"
+            where_ = ("header row \(row), field \(f)", "標頭第 \(row) 列第 \(f) 欄")
+        } else {
+            where_ = ("record \(n), field \(f)", "第 \(n) 筆第 \(f) 欄")
+        }
+        reportFatal(fault(
+            "\(where_.en): --regex did not finish on this cell within \(limitMs) ms (CSV2_REGEX_TIME_LIMIT_MS); ICU can run forever on some patterns, such as a lazy quantifier on an anchor (x?^*?a) or nested repetition ((a+)+b). Rewrite the pattern",
+            "\(where_.zh)：--regex 在這一格上 \(limitMs) 毫秒內沒有結束（CSV2_REGEX_TIME_LIMIT_MS）；ICU 對某些樣式可能永遠跑不完，例如套在錨點上的惰性量詞（x?^*?a）或巢狀重複（(a+)+b）。請改寫樣式"))
+        if let p = Platform.doomedTempPointer { unlink(p) }
+        exit(1)
     }
 }
 
@@ -383,7 +491,7 @@ func cellLabel(_ r: Record, field i: Int, headerRows: Int) -> (en: String, zh: S
 /// `--normalize` 會讓「找得到」與「檔案裡實際是什麼」分離，那個差異必須是
 /// 使用者明確要求的。
 func normalizedBytes(_ v: [UInt8]) -> [UInt8] {
-    guard let s = String(bytes: v, encoding: .utf8) else { return v }
+    guard let s = decodeUTF8(v) else { return v }
     return [UInt8](s.precomposedStringWithCanonicalMapping.utf8)
 }
 
@@ -1179,7 +1287,7 @@ func applyTransform(_ t: CellTransform, to record: inout Record, header: Record)
         for (n, c) in cols.enumerated() {
             let key = keys[n]
             guard c < record.count else { continue }
-            let text = String(bytes: record.fields[c].value, encoding: .utf8) ?? ""
+            let text = decodeUTF8(record.fields[c].value) ?? ""
             guard let blob = B64.decode(text), blob.count >= 28 else {
                 throw fault(
                     "record \(record.number), column \(names[n]): not a valid encrypted cell",

@@ -2093,7 +2093,7 @@ func validate(_ o: inout Options) throws {
 // ---------------------------------------------------------------------
 
 func headerName(_ f: Field) -> String {
-    String(bytes: f.value, encoding: .utf8) ?? ""
+    decodeUTF8(f.value) ?? ""
 }
 
 /// `name:enc:<fingerprint>:<salt-base64>` marks an encrypted column. Keeping
@@ -3150,27 +3150,7 @@ func main() -> Int32 {
         // 腳本會把被注入的那一行當成錯誤訊息的一部分。
         // Only match actual flags (leading `-`), not bare data arguments like `-contains json`.
         // 只比對真正的旗標（以 `-` 開頭），不比對像 `-contains json` 這類資料引數。
-        let rawFlags = CommandLine.arguments.dropFirst().prefix(while: { $0 != "--" })
-        let wantsJSONASCII = rawFlags.contains { $0 == "--json-ascii" || $0 == "-json-ascii" }
-        let wantsJSON = wantsJSONASCII || rawFlags.contains { $0 == "--json" || $0 == "-json" }
-        if wantsJSON {
-            let code = JSONOut.string(Array(errorCode(e.message).utf8), asciiOnly: wantsJSONASCII)
-            let en = JSONOut.string(Array(e.message.utf8), asciiOnly: wantsJSONASCII)
-            let zh = JSONOut.string(Array(e.messageZh.utf8), asciiOnly: wantsJSONASCII)
-            Platform.writeStderr("{\"error\":{\"code\":\(code),\"message\":\(en),\"message_zh\":\(zh)}}\n")
-        } else {
-            Platform.writeStderr(
-                "csv2: \(lineEscape(e.message))\ncsv2：\(lineEscape(e.messageZh))\n")
-        }
-        // Recorded in the -log FILE, not echoed to stderr again. ERROR is above
-        // the default WARN threshold, so routing it through Logger would print
-        // the same failure again, with a timestamp, even when no -log was
-        // asked for, and a script capturing stderr would get it twice.
-        // 只記入 -log 指定的檔案，不再往 stderr 回顯一次。ERROR 高於預設的 WARN
-        // 門檻，因此走 Logger 會把同一個失敗再印一次、還帶時間戳，即使根本沒有要求
-        // -log，而捕捉 stderr 的腳本會拿到重複的訊息。
-        Logger.shared.logToFileOnly(.error, e.message)
-        Logger.shared.close()
+        reportFatal(e)
         return 1
     } catch {
         let rawFlags = CommandLine.arguments.dropFirst().prefix(while: { $0 != "--" })
@@ -3187,6 +3167,36 @@ func main() -> Int32 {
         Logger.shared.close()
         return 1
     }
+}
+
+/// How main() reports a CSV2Error: two lines on stderr (or one JSON object
+/// under --json), recorded in the -log file. Also called by the --regex
+/// watchdog (Phase 18 A), whose thread then exits, so it says the same thing
+/// in the same shape as any other failure.
+/// main() 怎麼回報一個 CSV2Error：stderr 上兩行（--json 時是一個 JSON 物件），並記入 -log 檔。--regex 的看門狗
+/// （第 18 階段 A）也呼叫它，之後由那條執行緒結束行程，所以它和其他失敗說一樣的話、用一樣的形狀。
+func reportFatal(_ e: CSV2Error) {
+    let rawFlags = CommandLine.arguments.dropFirst().prefix(while: { $0 != "--" })
+    let wantsJSONASCII = rawFlags.contains { $0 == "--json-ascii" || $0 == "-json-ascii" }
+    let wantsJSON = wantsJSONASCII || rawFlags.contains { $0 == "--json" || $0 == "-json" }
+    if wantsJSON {
+        let code = JSONOut.string(Array(errorCode(e.message).utf8), asciiOnly: wantsJSONASCII)
+        let en = JSONOut.string(Array(e.message.utf8), asciiOnly: wantsJSONASCII)
+        let zh = JSONOut.string(Array(e.messageZh.utf8), asciiOnly: wantsJSONASCII)
+        Platform.writeStderr("{\"error\":{\"code\":\(code),\"message\":\(en),\"message_zh\":\(zh)}}\n")
+    } else {
+        Platform.writeStderr(
+            "csv2: \(lineEscape(e.message))\ncsv2：\(lineEscape(e.messageZh))\n")
+    }
+    // Recorded in the -log FILE, not echoed to stderr again. ERROR is above
+    // the default WARN threshold, so routing it through Logger would print
+    // the same failure again, with a timestamp, even when no -log was
+    // asked for, and a script capturing stderr would get it twice.
+    // 只記入 -log 指定的檔案，不再往 stderr 回顯一次。ERROR 高於預設的 WARN
+    // 門檻，因此走 Logger 會把同一個失敗再印一次、還帶時間戳，即使根本沒有要求
+    // -log，而捕捉 stderr 的腳本會拿到重複的訊息。
+    Logger.shared.logToFileOnly(.error, e.message)
+    Logger.shared.close()
 }
 
 exit(main())

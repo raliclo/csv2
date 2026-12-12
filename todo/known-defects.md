@@ -15850,7 +15850,7 @@ insert 80 (want 65,91) [65,91) [97,98)
 修正後 Apple clang 與 gcc 16 都 ALL TESTS PASSED。csv2 的 T241a 仍以 zsh 抽取、T375 仍在：未修正的 ugrep（例如 brew 7.8.5）
 依然可能出現在某些節點上。
 
-## TX. `--regex 'x?^*?a'` 在內容為 `x` 的一行上永不結束（ICU／NSRegularExpression，2026-12-12 發現，未修）
+## TX. `--regex 'x?^*?a'` 在內容為 `x` 的一行上永不結束（ICU／NSRegularExpression，2026-12-12 發現，同日第 18 階段 A 修正，T383）
 
 來源：第 17 階段 A（`exp/17A-required-literal`）的差分模糊測試，1500 個隨機樣式，比較 dfddc40 與新建置。
 樣式 `#{0,2}^*?[]a]|  ` 讓**兩個**建置都卡住，所以不是 17A 帶來的；縮到最小如下（M4，macOS，dfddc40 建置，
@@ -15876,7 +15876,10 @@ $ csv2 -contains '#?^*?a' --regex -i h5.txt     # rc=0
 `--regex 'x?^*?a'` never returns on a line holding `x` (likewise `#?^*?a` on `#`); the greedy `^*` and `^+?`
 finish. Found by the Phase 17 A differential fuzz, where the dfddc40 build hangs the same way, so it predates 17A.
 The loop is inside NSRegularExpression (ICU). Not fixed; not yet checked on Linux or Windows, nor upstream.
-## TY. `--regex` 看不到儲存格開頭的 U+FEFF：Foundation 的 UTF-8 解碼把它當 BOM 丟掉，rc=0（2026-12-12 發現，未修）
+
+**修正（第 18 階段 A）**：每格時限 `CSV2_REGEX_TIME_LIMIT_MS`（預設 5000 毫秒）。看門狗執行緒看著每個 `--regex` 比對器，一格在 `firstMatch` 裡待滿時限，就以指名紀錄與欄位的錯誤、rc=1 結束，絕不當成沒命中；`(a+)+b` 這類災難性回溯一併涵蓋。`.reportProgress` 能停下 ICU，但讓經過 ICU 的搜尋慢 3.3 倍，所以沒採用。T383a–f。Fixed by a per-cell time limit enforced by a watchdog thread; T383a–f.
+
+## TY. `--regex` 看不到儲存格開頭的 U+FEFF：Foundation 的 UTF-8 解碼把它當 BOM 丟掉，rc=0（2026-12-12 發現，同日第 18 階段 B 修正，T384）
 
 來源：做第 17 階段 D（純字面交替不經 ICU）時，為了讓位元組搜尋與 ICU 逐位元組相同，先查 `CellMatcher.matches`
 在交給 `NSRegularExpression` 之前做了什麼。它用 `String(bytes:encoding: .utf8)` 解碼，而在 macOS 上這個解碼會把
@@ -15933,6 +15936,8 @@ $ csv2 -contains ab -i bom.csv | od -c | head -1               # 報告也印成
 The same decoding feeds `--json`, the report, `--normalize`, widths, error echoes and header names;
 `--json` prints `EF BB BF a b` as `"ab"`. Fix: plan.md Phase 18 B.
 
+**修正（第 18 階段 B）**：所有把儲存格轉成 String 的地方改經 `decodeUTF8`（Core.swift）：以 EF BB BF 開頭的值在 Foundation 確認合法後以 `String(decoding:)` 解碼，保留每一個位元組；其他值照舊。檔案自己的 BOM 仍由解析器剝除（T7、T384f）。第 17 階段 D 的「解碼結果等於原始位元組」條件已移除，T382c 的寫死答案改為第 11、12 筆。T384a–f。Fixed via `decodeUTF8`; T384a–f.
+
 ## TZ. T357a／T359／T359e 在 Linux guest 的 payload 裡失敗：被測的腳本不在 payload 中，測試卻沒有像 T360 那樣略過（2026-12-12 發現並修正，`bfcff60`）
 
 來源：2026-12-12 `ca4c13e`（第 17 階段整合後）以 `sos/test_submodules/run_csv2_test.zsh` 在 aarch64 Linux guest 跑完整測試，
@@ -15955,7 +15960,7 @@ file is reported as a wrong script, where T360 skips for a missing `release.zsh`
 **修正**：`bfcff60`。T357 與 T359 在被讀的腳本不存在時 `skipt` 並設 `T357_SKIPPED`／`T359_SKIPPED`，計入略過總數，與 T360 相同。
 guest 重跑 0 FAIL，多出的兩個 SKIP 就是這兩項。Fixed in `bfcff60`: both skip when their script is absent, counted like T360.
 
-## UA. `--include-headers` 下，`--regex` 對標頭格的拒絕訊息說「第 0 筆」，而不是「標頭第 0 列」（2026-12-12 發現）
+## UA. `--include-headers` 下，`--regex` 對標頭格的拒絕訊息說「第 0 筆」，而不是「標頭第 0 列」（2026-12-12 發現，同日第 18 階段 C 修正，T385）
 
 來源：寫第 18 階段 A 的 T383c 時發現。單執行緒路徑（`Run.swift`）先以 `matchesIn(h)` 比對標頭，**之後**才把那一列標成
 `headerRow = i`，所以比對期間 `cellLabel` 看到的是一筆 `number = 0` 的資料紀錄。平行路徑（`Parallel.swift`）在比對前就設好
@@ -15974,3 +15979,5 @@ rc=1
 
 Under `--include-headers` the single-threaded search matches a header row before marking it as one, so a refusal
 (and the Phase 18 A timeout) names it "record 0" instead of "header row 0"; the parallel path is right.
+
+**修正（第 18 階段 C）**：`Run.swift` 在比對之前就把標頭列標成 `headerRow`，與平行路徑相同。T385a–c。Fixed by marking the header row before matching; T385a–c.

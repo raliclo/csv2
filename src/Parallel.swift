@@ -514,7 +514,7 @@ func runParallelSearch(_ o: Options) throws {
             var hr = h
             hr.headerRow = row
             for (i, f) in h.fields.enumerated() {
-                if try headerMatcher.matches(f.value, at: cellLabel(hr, field: i, headerRows: headers.count)) {
+                if try headerMatcher.matches(f.value, record: hr, field: i, headerRows: headers.count) {
                     hits.append(i)
                 }
             }
@@ -612,7 +612,7 @@ func runParallelSearch(_ o: Options) throws {
                                             what: "record \(r.number) (line \(r.line))")
                         var hits: [Int] = []
                         for (n, f) in r.fields.enumerated() {
-                            if try matcher.matches(f.value, at: cellLabel(r, field: n, headerRows: headerRows)) {
+                            if try matcher.matches(f.value, record: r, field: n, headerRows: headerRows) {
                                 hits.append(n)
                             }
                         }

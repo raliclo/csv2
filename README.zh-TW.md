@@ -331,6 +331,9 @@ csv2 -contains 'status=500|ERROR' --regex -i app.log                # 兩者之�
 輸入之前就是用法錯誤。不是 UTF-8 的儲存格會被拒絕，並指名它的紀錄與欄位：樣式比對的是文字，以 U+FFFD 解碼
 等於拿檔案裡不存在的位元組決定命中；請不加 `--regex` 搜尋，或用 `-get` 讀它。`--regex` 搭配 `--normalize`
 會被拒絕：NFC 會把樣式本身當成文字改寫，請把樣式寫成兩種形式都能比對。
+有些樣式在 ICU 裡永遠跑不完（套在錨點上的惰性量詞，例如 `x?^*?a`），或耗時呈指數成長（`(a+)+b`）；一格超過
+5 秒就以 rc=1 結束這次執行，並指名紀錄與欄位，絕不當成沒命中。一格開頭的 U+FEFF 是資料，和其他字元一樣被比對與
+印出；只有檔案自己的 BOM 會被剝除。
 欄名不可包含 `:`，因為該字元保留給 `r:c` 定址語法。`:hash`、`:hmac:` 與 `:enc:`
 後綴是 csv2 保留的保護標記，不是使用者定義的欄名。
 
@@ -894,6 +897,7 @@ csv2: 2026-09-08T02:00:12.643+08:00 DEBUG single-threaded: .csv with no index pr
 | `CSV2_PRETTY_MAX_BYTES` | 16 MiB | `--pretty` 可以持有的「**資料儲存格**已跳脫位元組」上限 |
 | `CSV2_MD_MAX_BYTES` | 16 MiB | Markdown **輸入檔的原始位元組**上限 |
 | `CSV2_MAX_BUFFER_RECORDS` | 1,000,000 | `-tail` 與上下文緩衝上限 |
+| `CSV2_REGEX_TIME_LIMIT_MS` | 5000 | `--regex` 在一格上最多可以花多久，超過就讓這次執行失敗 |
 
 ## 測試與量測
 

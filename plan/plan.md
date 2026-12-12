@@ -4478,31 +4478,59 @@ TX：`--regex 'x?^*?a'` 在 `x` 這一行上永不結束，迴圈在 ICU 裡。T
 比較的內容也少了那個字元。
 
 - **A. TX, a time limit per cell** (T383, decided by the user 2026-12-12).
-  Match with `enumerateMatches(options: .reportProgress)`, whose block ICU
-  keeps calling while it works, and stop when one cell has taken longer
-  than `CSV2_REGEX_TIME_LIMIT_MS` (default 5000). Running out is an error
-  naming the record and field, rc=1 -- never a non-match, which would be a
-  wrong answer that looks like an answer. It also bounds catastrophic
-  backtracking (`(a+)+b`), which no static rule can.
-  **A. TX，每格的時限**（T383，使用者 2026-12-12 決定）。以 `enumerateMatches(options: .reportProgress)` 比對，
-  ICU 工作期間會不斷呼叫它的 block；某一格耗時超過 `CSV2_REGEX_TIME_LIMIT_MS`（預設 5000）就停下。超時是一個指名
-  紀錄與欄位的錯誤，rc=1——絕不是「沒命中」，那會是一個看起來像答案的錯誤答案。它也能擋住災難性回溯（`(a+)+b`），
-  那是任何靜態規則都擋不住的。
+  A cell that stays inside ICU longer than `CSV2_REGEX_TIME_LIMIT_MS`
+  (default 5000) ends the run with an error naming the record and field,
+  rc=1 -- never a non-match, which would be a wrong answer that looks like
+  an answer. It also bounds catastrophic backtracking (`(a+)+b`), which no
+  static rule can.
+  **A. TX，每格的時限**（T383，使用者 2026-12-12 決定）。在 ICU 裡待超過 `CSV2_REGEX_TIME_LIMIT_MS`（預設 5000）
+  的一格，會以指名紀錄與欄位的錯誤結束這次執行，rc=1——絕不是「沒命中」，那會是一個看起來像答案的錯誤答案。它也能
+  擋住災難性回溯（`(a+)+b`），那是任何靜態規則都擋不住的。
+  *How, decided while building:* first `enumerateMatches(options:
+  .reportProgress)`, whose block ICU keeps calling while it works, so the
+  block could stop it. Measured on M4, ICU-bound searches went 1.77 s ->
+  5.88 s: ICU calls back about 54 times per line. The build uses a watchdog
+  thread instead: the matcher keeps `firstMatch` and publishes, with a few
+  relaxed atomic stores per cell, which cell it is on and a counter; a cell
+  that has not moved for the whole limit is reported through the same
+  `reportFatal` as any error, its temp file is removed, and the process
+  exits 1 (the matcher's thread is inside ICU and never comes back). Cost:
+  within noise (1.79 -> 1.79 s).
+  *做法，實作時定案：* 先試 `enumerateMatches(options: .reportProgress)`，ICU 工作期間會不斷呼叫它的 block，block
+  可以停下它。M4 實測經過 ICU 的搜尋 1.77 秒 -> 5.88 秒：ICU 每行回呼約 54 次。實作改用看門狗執行緒：比對器保留
+  `firstMatch`，每格以幾次 relaxed 原子寫入公布正在哪一格與一個計數器；整個時限內都沒前進的一格，經由和任何錯誤相同的
+  `reportFatal` 回報、刪掉暫存檔，以 1 結束行程（比對器的執行緒在 ICU 裡，永遠不會回來）。成本：在雜訊內（1.79 -> 1.79 秒）。
 - **B. TY, decode without losing U+FEFF** (T384). Every place that turns a
-  cell into a String uses `String(validating:as: UTF8.self)`: nil for
-  invalid UTF-8 exactly as before, so every refusal and fallback is
-  unchanged, and a leading U+FEFF is kept. The BOM at the start of the FILE
-  is still stripped by the parser (T7); this is about data cells. Phase 17
-  D's "decoded equals bytes" condition becomes always true and goes.
-  **B. TY，解碼時不丟 U+FEFF**（T384）。每一個把儲存格轉成 String 的地方都改用 `String(validating:as: UTF8.self)`：
-  不合法的 UTF-8 一樣回傳 nil，所以每一個拒絕與退回都不變，而開頭的 U+FEFF 會保留。**檔案**開頭的 BOM 仍由解析器
-  剝除（T7）；這裡講的是資料儲存格。第 17 階段 D 的「解碼結果等於原始位元組」條件變成永遠成立，一併移除。
+  cell into a String goes through `decodeUTF8`: nil for invalid UTF-8
+  exactly as before, so every refusal and fallback is unchanged, and a
+  leading U+FEFF is kept. The BOM at the start of the FILE is still
+  stripped by the parser (T7); this is about data cells. Phase 17 D's
+  "decoded equals bytes" condition becomes always true and goes.
+  *Decided while building:* only a value starting with EF BB BF is decoded
+  by the stdlib (`String(decoding:)`, after Foundation has said it is
+  valid); the rest keep Foundation's decoder, because the stdlib one on
+  every cell cost ICU-bound searches 5-7%. Not `String(validating:as:)`: it
+  needs macOS 15 and T212 builds the module for macOS 12.
+  **B. TY，解碼時不丟 U+FEFF**（T384）。每一個把儲存格轉成 String 的地方都經由 `decodeUTF8`：不合法的 UTF-8 一樣
+  回傳 nil，所以每一個拒絕與退回都不變，而開頭的 U+FEFF 會保留。**檔案**開頭的 BOM 仍由解析器剝除（T7）；這裡講的是
+  資料儲存格。第 17 階段 D 的「解碼結果等於原始位元組」條件變成永遠成立，一併移除。*實作時定案：* 只有以 EF BB BF 開頭
+  的值由標準函式庫解碼（`String(decoding:)`，在 Foundation 確認它合法之後）；其他值沿用 Foundation 的解碼器，因為每一格
+  都用標準函式庫那個，會讓經過 ICU 的搜尋慢 5–7%。不用 `String(validating:as:)`：它需要 macOS 15，而 T212 以 macOS 12
+  為目標建置這個模組。
+- **C. UA, found while writing T383c** (T385). Under `--include-headers`
+  the single-threaded search matched a header row before marking it, so a
+  refusal (and A's timeout) named it "record 0"; it is now marked first, as
+  the parallel path already did.
+  **C. UA，寫 T383c 時發現**（T385）。`--include-headers` 下，單執行緒的搜尋在標記之前就比對標頭列，所以拒絕訊息
+  （以及 A 的超時訊息）說「第 0 筆」；現在先標記，與平行路徑原本的做法相同。
 
 **Rejected / 否決：**
 - TX by refusing a quantifier on a zero-width assertion: it would refuse
   `x?^*a`, which finishes today, and would not stop `(a+)+b`.
   以「拒絕套在零寬斷言上的量詞」處理 TX：會拒絕今天能正常結束的 `x?^*a`，也擋不住 `(a+)+b`。
 - TX by treating a timeout as a non-match: a silent wrong answer.
+- TX with `.reportProgress`: 3.3x slower on every ICU-bound search (above).
+  以 `.reportProgress` 處理 TX：每個經過 ICU 的搜尋都慢 3.3 倍（見上）。
   把超時當成沒命中：一個不出聲的錯誤答案。
 - TY with `String(decoding:)`: it turns invalid UTF-8 into U+FFFD without a
   word, which `--regex` refuses on purpose.
@@ -4511,8 +4539,9 @@ TX：`--regex 'x?^*?a'` 在 `x` 這一行上永不結束，迴圈在 ICU 裡。T
   format other tools read.
   只修 `--regex` 的 TY：`--json` 也會少那個字元，而它是其他工具讀的格式。
 
-- [ ] A: `x?^*?a` and `(a+)+b` end with rc=1 naming the record within the limit, ordinary patterns are unaffected, a bad `CSV2_REGEX_TIME_LIMIT_MS` is refused (T383); green on eight platforms
-- [ ] B: a leading U+FEFF survives `--regex`, `--json`, the report and `--normalize`, the file's BOM is still stripped (T384); green on eight platforms
+- [ ] A: `x?^*?a` and `(a+)+b` end with rc=1 naming the record within the limit, in the parallel search too, ordinary patterns are unaffected, a bad `CSV2_REGEX_TIME_LIMIT_MS` is refused (T383a-f); green on eight platforms
+- [ ] B: a leading U+FEFF survives `--regex`, `--json`, the report and `--normalize`, the file's BOM is still stripped (T384a-f); green on eight platforms
+- [ ] C: a header cell is named as a header row in a `--regex` refusal, single-threaded and parallel alike (T385a-c); green on eight platforms
 
 ## 待決問題
 

@@ -1281,7 +1281,7 @@ func runSelect(_ o: Options) throws {
             case nil:
                 break
             }
-            if try matcher.matches(f.value, at: cellLabel(r, field: i, headerRows: headers.count)) {
+            if try matcher.matches(f.value, record: r, field: i, headerRows: headers.count) {
                 hits.append(i)
             }
         }
@@ -1364,11 +1364,14 @@ func runSelect(_ o: Options) throws {
         try emitter.begin(ctx!)
         if searching && o.includeHeaders {
             for (i, h) in headers.enumerated() {
-                let hits = try matchesIn(h)
+                // Marked as a header row BEFORE matching, so a refusal or a
+                // --regex timeout names "header row 0", not "record 0" (UA).
+                // 比對**之前**就標成標頭列，讓拒絕訊息或 --regex 超時說「標頭第 0 列」而不是「第 0 筆」（UA）。
+                var hh = h
+                hh.number = 0
+                hh.headerRow = i
+                let hits = try matchesIn(hh)
                 if !hits.isEmpty {
-                    var hh = h
-                    hh.number = 0
-                    hh.headerRow = i
                     // Header hits are reported as 0a / 0b: the header does not
                     // take a data record number, so "record N" always means the
                     // Nth record of DATA.

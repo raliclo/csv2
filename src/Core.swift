@@ -58,6 +58,34 @@ let BOM: [UInt8] = [0xEF, 0xBB, 0xBF]
 // MARK: - Echoing a value in an error message / 錯誤訊息中回顯欄位值
 // ---------------------------------------------------------------------
 
+/// A cell's bytes as a String, or nil when they are not valid UTF-8 (Phase
+/// 18 B, TY). `String(bytes:encoding: .utf8)` answers nil the same way but,
+/// on macOS, also drops a U+FEFF at the start of ANY string, so `--regex`,
+/// `--json`, the report and `--normalize` all lost that character from a
+/// cell that began with it. The file's own BOM is stripped by the parser
+/// (T7) before any cell exists; a U+FEFF inside the data is data.
+/// 一格的位元組轉成 String；不是合法 UTF-8 時回傳 nil（第 18 階段 B，TY）。`String(bytes:encoding: .utf8)`
+/// 一樣回傳 nil，但在 macOS 上還會丟掉**任何**字串開頭的 U+FEFF，於是 `--regex`、`--json`、報告與 `--normalize`
+/// 都從以它開頭的格裡少了那個字元。檔案自己的 BOM 在任何一格存在之前就由解析器剝除（T7）；資料裡的 U+FEFF 是資料。
+/// Only a value that starts with EF BB BF takes the stdlib decoder: on
+/// the others Foundation's decoder gives the same answer and is faster
+/// (ICU-bound `--regex` searches were 5-7% slower with the stdlib one on
+/// every cell, M4, 2026-12-12).
+/// 只有以 EF BB BF 開頭的值才走標準函式庫的解碼器：其他值 Foundation 的解碼器答案相同、而且較快（每一格都用
+/// 標準函式庫那個時，經過 ICU 的 `--regex` 搜尋慢了 5–7%，M4，2026-12-12）。
+@inline(__always)
+func decodeUTF8(_ bytes: [UInt8]) -> String? {
+    if bytes.count >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF {
+        // Validated by Foundation, decoded by the stdlib, which keeps every
+        // byte. Not String(validating:as:): it needs macOS 15, and T212
+        // builds the module for macOS 12.
+        // 由 Foundation 驗證、由標準函式庫解碼，後者保留每一個位元組。不用 String(validating:as:)：它需要
+        // macOS 15，而 T212 以 macOS 12 為目標建置這個模組。
+        return String(bytes: bytes, encoding: .utf8) == nil ? nil : String(decoding: bytes, as: UTF8.self)
+    }
+    return String(bytes: bytes, encoding: .utf8)
+}
+
 /// Truncate on a grapheme cluster boundary, never mid-sequence. A family
 /// emoji is 25 bytes, 7 code points and ONE cluster; cutting it by bytes
 /// yields half a family and an invalid UTF-8 stream. A tool that produces
@@ -72,7 +100,7 @@ let BOM: [UInt8] = [0xEF, 0xBB, 0xBF]
 /// `limit: nil` 表示完全不截斷。log 傳的就是 nil：會安靜丟掉值中段的稽核軌跡不算稽核軌跡，
 /// 而 README 承諾新舊值完整記錄。`status_notes` 在真實素材裡長達 878 bytes。第 38 回合。
 func echoValue(_ bytes: [UInt8], limit: Int? = 40) -> String {
-    guard let s = String(bytes: bytes, encoding: .utf8) else {
+    guard let s = decodeUTF8(bytes) else {
         // Not UTF-8. Render as hex so the message stays printable rather
         // than emitting raw bytes into someone's terminal.
         // 非 UTF-8，改以十六進位呈現，避免把原始位元組吐進終端機。
