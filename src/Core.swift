@@ -1320,17 +1320,39 @@ let byteCommonness: [UInt8] = {
 /// at before comparing the rest (Phase 17 B).
 /// `.lines` 預篩的一個 needle，以及搜尋在比對其餘之前先看的兩個位元組（第 17 階段 B）。
 struct PrefilterNeedle {
+    /// The needle; under `ignoreCase` with A-Z folded to a-z.
+    /// needle；`ignoreCase` 時 A–Z 已折成 a–z。
     let bytes: [UInt8]
     /// The rarest byte's index, which memchr looks for, and the second
     /// rarest's (equal to `rare` for a one-byte needle).
     /// 最少見位元組的索引（memchr 找它），以及第二少見的（單一位元組的 needle 時等於 `rare`）。
     let rare: Int
     let second: Int
+    /// Phase 17 C: 0x20 at each ASCII letter when matching ASCII
+    /// case-insensitively, else nil. A haystack byte h matches needle byte
+    /// `bytes[j]` when `h | fold[j] == bytes[j]`: setting bit 5 maps only the
+    /// uppercase partner onto a lowercase letter, so every other byte is
+    /// compared exactly.
+    /// 第 17 階段 C：不分 ASCII 大小寫比對時，在每個 ASCII 字母處為 0x20，否則為 nil。haystack 位元組 h 在
+    /// `h | fold[j] == bytes[j]` 時對上 needle 位元組 `bytes[j]`：設定第 5 位元只會把大寫的那一個對到小寫字母，
+    /// 其他位元組都是精確比較。
+    let fold: [UInt8]?
 
-    init(_ bytes: [UInt8]) {
-        precondition(!bytes.isEmpty)
-        self.bytes = bytes
-        let order = bytes.indices.sorted { (byteCommonness[Int(bytes[$0])], $0) < (byteCommonness[Int(bytes[$1])], $1) }
+    init(_ raw: [UInt8], ignoreCase: Bool = false) {
+        precondition(!raw.isEmpty)
+        let isUpper = { (b: UInt8) in b >= 0x41 && b <= 0x5A }
+        let isLower = { (b: UInt8) in b >= 0x61 && b <= 0x7A }
+        let b = ignoreCase ? raw.map { isUpper($0) ? $0 | 0x20 : $0 } : raw
+        bytes = b
+        fold = ignoreCase ? b.map { isLower($0) ? 0x20 : 0 } : nil
+        // Under ignoreCase a letter is looked for in both cases, so its cost
+        // is the two commonnesses together.
+        // ignoreCase 時一個字母要找兩種大小寫，所以它的成本是兩者相加。
+        let cost = { (x: UInt8) -> Int in
+            let c = Int(byteCommonness[Int(x)])
+            return ignoreCase && isLower(x) ? c + Int(byteCommonness[Int(x & ~0x20)]) : c
+        }
+        let order = b.indices.sorted { (cost(b[$0]), $0) < (cost(b[$1]), $1) }
         rare = order[0]
         second = order.count > 1 ? order[1] : order[0]
     }
@@ -1339,6 +1361,7 @@ struct PrefilterNeedle {
     /// or `to` when there is none.
     /// 完全落在 `base[from..<to]` 內的第一次出現的起點；沒有則為 `to`。
     func first(in base: UnsafePointer<UInt8>, from: Int, to: Int) -> Int {
+        if let fold { return firstFolded(in: base, from: from, to: to, fold: fold) }
         let m = bytes.count
         if to - from < m { return to }
         let rb = bytes[rare], sb = bytes[second], d2 = second - rare
@@ -1354,6 +1377,37 @@ struct PrefilterNeedle {
                 s = p + 1
             }
             return to
+        }
+    }
+
+    /// first(in:from:to:) for an ASCII case-insensitive needle (Phase 17 C):
+    /// memchr for each case of the rarest byte, nearer one first, each
+    /// position kept until it is used, then the folded comparison.
+    /// 不分 ASCII 大小寫的 needle 用的 first(in:from:to:)（第 17 階段 C）：對最少見位元組的兩種大小寫各做 memchr，
+    /// 較近的先用，每個位置保留到被用掉為止，然後做折疊比較。
+    private func firstFolded(in base: UnsafePointer<UInt8>, from: Int, to: Int, fold: [UInt8]) -> Int {
+        let m = bytes.count
+        if to - from < m { return to }
+        let lo = bytes[rare]
+        let hi = fold[rare] != 0 ? lo & ~0x20 : lo
+        let sb = bytes[second], sf = fold[second], d2 = second - rare
+        let lastProbe = to - m + rare
+        func next(_ b: UInt8, _ s: Int) -> Int {
+            guard s <= lastProbe, let q = Platform.firstByte(b, in: base + s, count: lastProbe - s + 1) else { return Int.max }
+            return s + q
+        }
+        var pLo = next(lo, from + rare)
+        var pHi = hi == lo ? Int.max : next(hi, from + rare)
+        while true {
+            let p = min(pLo, pHi)
+            if p == Int.max { return to }
+            if base[p + d2] | sf == sb {
+                let start = p - rare
+                var j = 0
+                while j < m && base[start + j] | fold[j] == bytes[j] { j += 1 }
+                if j == m { return start }
+            }
+            if p == pLo { pLo = next(lo, p + 1) } else { pHi = next(hi, p + 1) }
         }
     }
 }
@@ -1377,9 +1431,12 @@ struct LinePrefilter {
     /// 某個分支要求不只一個字面字串，所以命中 lead 本身還不能讓那一行成為候選行。
     let needsLineCheck: Bool
 
-    init(alternatives: [[[UInt8]]], asciiOnly: Bool) {
+    init(alternatives: [[[UInt8]]], asciiOnly: Bool, ignoreCase: Bool = false) {
         precondition(!alternatives.isEmpty && alternatives.allSatisfy { !$0.isEmpty })
-        self.alternatives = alternatives.map { $0.map(PrefilterNeedle.init) }
+        // An ASCII case-insensitive needle is only sound on ASCII lines.
+        // 不分 ASCII 大小寫的 needle 只在 ASCII 行上才成立。
+        precondition(!ignoreCase || asciiOnly)
+        self.alternatives = alternatives.map { $0.map { PrefilterNeedle($0, ignoreCase: ignoreCase) } }
         self.asciiOnly = asciiOnly
         leads = self.alternatives.map { $0[0] }
         needsLineCheck = alternatives.contains { $0.count > 1 }
