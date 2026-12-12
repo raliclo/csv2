@@ -19773,11 +19773,11 @@ assert_eq "$("$CSV2" -contains 'MIT|"q"' --regex --json -i "$TMP/t373")" \
     "$("$CSV2" -contains 'MIT|"q"' --regex --json --debug=trace -i "$TMP/t373" 2>/dev/null)" \
     "T374b prefiltered --regex --json equals the full parse / 預篩後的 --regex --json 與完整解析相同"
 _t374_np=0
-for _t374_p in '(?i)mit' '^MIT' 'M.T' 'MIT|' 'MI\x54'; do
+for _t374_p in '(?i)mit' '(MIT)' 'M.T' 'MIT|' 'MI\x54'; do
     [[ $("$CSV2" -contains "$_t374_p" --regex -debug -i "$TMP/t373" 2>&1 >/dev/null) == *prefilter* ]] && _t374_np=$((_t374_np + 1))
 done
 assert_eq "$_t374_np" "0" \
-    "T374c a flag, an anchor, a dot, an empty alternative and an escape all decline / 旗標、錨點、句點、空分支與跳脫都不走預篩"
+    "T374c a flag, a group, a dot between one-byte runs, an empty alternative and an unknown escape all decline (an anchor no longer does since Phase 17 A, T379c) / 旗標、群組、只隔出單一位元組的句點、空分支與不認得的跳脫都不走預篩（錨點自第 17 階段 A 起不再放棄，見 T379c）"
 # Record 2 holds neither literal and is not UTF-8: it must still be refused.
 # 第 2 筆兩個字面字串都不含，而且不是 UTF-8：它仍必須被拒絕。
 printf 'a\nx\xffy\nMIT\n' > "$TMP/t374_nu"
@@ -19945,6 +19945,83 @@ done <<'T378'
 T378
 (( ${#_t378_fail} == 0 )) && ok "T378 19 --regex shapes from ugrep #573 and mid-line ^ give the written counts / 19 個來自 ugrep #573 與行中 ^ 的 --regex 樣式得到寫明的計數" \
     || bad "T378 ${(j:; :)_t378_fail} / 如上"
+
+echo "--- T379: a required literal from any --regex feeds the .lines prefilter (Phase 17 A) / T379：從任何 --regex 取出必含字面字串供 .lines 預篩（第 17 階段 A） ---"
+# requiredLiterals (Ops.swift) takes, per top-level alternative, the longest
+# run of characters every match must contain; a line holding none of them is
+# counted and passed over, as in T373/T374. An extractor that is too
+# permissive drops matching lines without a word, so every shape is checked
+# against the unfiltered path (--debug=trace turns the prefilter off, as in
+# T373b), and (f) holds lines that a naive reading of `?`, `{0,n}`, `*` and
+# `+` would skip. Each shape in (a) is one of verifications/search_speed.zsh.
+# requiredLiterals（Ops.swift）為每個頂層分支取「每次命中都必含」的最長一段字元；一個都不含的行只計數、略過，
+# 與 T373／T374 相同。給得太寬的取法會一聲不響地丟掉命中的行，所以每個形狀都與未預篩的路徑比對（--debug=trace
+# 會關掉預篩，同 T373b），而 (f) 放的是把 `?`、`{0,n}`、`*`、`+` 讀得太天真時會被略過的行。(a) 的每個形狀都
+# 來自 verifications/search_speed.zsh。
+printf '%s\n' \
+    '2026-12-09T00:00:01 INFO worker-3 GET /item/12 status=500 id=123459 ' \
+    '2026-12-09T00:00:02 ERROR worker-7 GET /item/9 status=200 id=000000 ' \
+    '2026-12-09T00:01:00 INFO worker-1 GET /item/77 status=503 id=12345 x' \
+    '2026-12-09T00:02:00 ERROR worker-4 GET /item/5 status=404 id=999999 ' \
+    'plain' 'color' 'yz' 'abyz' 'bc' 'abbbcd' 'a.b/c' 'x' > "$TMP/t379"
+_t379_fail=()
+for _t379_p in 'status=500' 'status=500|ERROR worker-7 ' 'status=5[0-9][0-9]' \
+    'item/[0-9]+ status=500' 'id=[0-9]{6}9 ' '^2026-12-09T00:00:0' '\bid=12345\b' \
+    'worker-3 .*status=500' 'ERROR worker-[0-9] ' 'zzqx[0-9]'; do
+    [[ $("$CSV2" -contains "$_t379_p" --regex -debug -i "$TMP/t379" 2>&1 >/dev/null) == *"prefilter on"* ]] \
+        || _t379_fail+=("'$_t379_p' declined")
+    _t379_got=$("$CSV2" -contains "$_t379_p" --regex --json -i "$TMP/t379" 2>&1; print -r -- "rc=$?")
+    _t379_want=$("$CSV2" -contains "$_t379_p" --regex --json --debug=trace -i "$TMP/t379" 2>/dev/null; print -r -- "rc=$?")
+    [[ $_t379_got == $_t379_want ]] || _t379_fail+=("'$_t379_p' differs from the full parse")
+done
+(( ${#_t379_fail} == 0 )) \
+    && ok "T379a the ten search_speed --regex shapes without (?i) take the prefilter and equal the full parse, rc included / search_speed 中不含 (?i) 的十種 --regex 形狀都走預篩，且與完整解析相同（含 rc）" \
+    || bad "T379a ${(j:; :)_t379_fail} / 如上"
+_t379_lit() { "$CSV2" -contains "$1" --regex -debug -i "$TMP/t379" 2>&1 >/dev/null | grep 'required literal' | sed 's/^.*required literals*: //' }
+assert_eq "$(_t379_lit 'item/[0-9]+ status=500')" '" status=500" & "item/"' \
+    "T379b 'item/[0-9]+ status=500' tests the longer, rarer ' status=500' before the prefix 'item/' / 先找較長、較少見的 ' status=500'，再找前綴 'item/'"
+assert_eq "$(_t379_lit '^2026-12-09T00:00:0')" '"2026-12-09T00:00:0"' \
+    "T379c an anchor ends a run without declining / 錨點只切斷、不放棄"
+_t379_np=()
+for _t379_p in '(?i)STATUS=500' '(status)=500' '(?=status)status' '\Qstatus\E' '(st)atus\1' \
+    'status|[0-9]' 'status|a' 'ab?' 'stat\x75s' 'stat\p{L}s' 'sta\Ntus' 'status\075' 'status\e' \
+    '[[]a]status' 'status[a' 'status{2' 'status]' 'statüs=500'; do
+    [[ $("$CSV2" -contains "$_t379_p" --regex -debug -i "$TMP/t379" 2>&1 >/dev/null) == *prefilter* ]] && _t379_np+=("'$_t379_p'")
+done
+assert_eq "${(j: :)_t379_np}" "" \
+    "T379d flags, groups, lookaround, \\Q, a back-reference, an alternative with no 2-byte literal, unknown escapes, an unsure class, a bad interval and non-ASCII all decline / 旗標、群組、環視、\\Q、反向參照、沒有兩位元組字面字串的分支、不認得的跳脫、不確定的類別、不合法的區間與非 ASCII 都放棄"
+_t379_lits=()
+for _t379_p in 'colou?r' 'x{0,2}yz' 'abx{0,2}yz' 'a*bc' 'ab+cd' 'ab{2}cd' 'a\.b\/c' '[]x]yz' '[[a-z]&&[^q]]yz'; do
+    _t379_lits+=("$(_t379_lit $_t379_p)")
+done
+assert_eq "${(j:,:)_t379_lits}" '"colo","yz","yz" & "ab","bc","ab" & "cd","ab" & "cd","a.b/c","yz","yz"' \
+    "T379e a quantifier removes or ends what it binds, escaped punctuation is literal, a class is skipped whole, equal runs go rarest first / 量詞移除或切斷它所綁的字元、跳脫的標點是字面字元、類別整個跳過、等長的段最少見者在前"
+# Negative controls: each pattern matches a line that does not hold the
+# literal a naive extractor would take ("colou", "xyz", "abx", "abc",
+# "abcd"), and in 'qq.zz|bc' the line "bc" holds no literal of the first
+# alternative, so an AND across alternatives would drop it.
+# 負控組：每個樣式都命中一行，而那一行不含天真取法會選的字面字串（"colou"、"xyz"、"abx"、"abc"、"abcd"）；
+# 'qq.zz|bc' 裡的 "bc" 一行不含第一個分支的任何字面字串，跨分支做 AND 就會丟掉它。
+_t379_fail=()
+for _t379_p in 'colou?r' 'x{0,2}yz' 'abx{0,2}yz' 'a*bc' 'ab+cd' 'a\.b\/c' 'qq.zz|bc'; do
+    _t379_got=$("$CSV2" -contains "$_t379_p" --regex --filter -i "$TMP/t379")
+    _t379_want=$("$CSV2" -contains "$_t379_p" --regex --filter --debug=trace -i "$TMP/t379" 2>/dev/null)
+    [[ -n $_t379_got && $_t379_got == $_t379_want ]] || _t379_fail+=("'$_t379_p' got [${_t379_got//$'\n'/|}] want [${_t379_want//$'\n'/|}]")
+done
+(( ${#_t379_fail} == 0 )) \
+    && ok "T379f lines a naive extractor would skip (color, yz, abyz, bc, abbbcd, a.b/c, bc for qq.zz|bc) are still found / 天真取法會略過的行（color、yz、abyz、bc、abbbcd、a.b/c、qq.zz|bc 的 bc）仍被找到" \
+    || bad "T379f ${(j:; :)_t379_fail} / 如上"
+# Record 2 does not hold "status=5" and is not UTF-8: still refused (T374d).
+# 第 2 筆不含 "status=5"，而且不是 UTF-8：仍被拒絕（同 T374d）。
+printf 'a\nx\xffy\nstatus=500\n' > "$TMP/t379_nu"
+_t379_nu=$("$CSV2" -contains 'status=5[0-9]+' --regex -i "$TMP/t379_nu" 2>&1)
+if [[ $? -ne 0 && $_t379_nu == *"record 2"* && $_t379_nu == *"not UTF-8"* ]]; then
+    ok "T379g a non-UTF-8 line without the required literal is still refused, naming its record / 不含必含字面字串的非 UTF-8 行仍被拒絕，並指名紀錄"
+else
+    bad "T379g $(print -r -- $_t379_nu | head -1) / 訊息如上"
+fi
+unfunction _t379_lit
+unset _t379_fail _t379_np _t379_lits _t379_p _t379_got _t379_want _t379_nu
 
 # T229's flag is consumed HERE, not in the block above, because T229 RUNS after
 # that block: its flag is not yet set when the block executes.
