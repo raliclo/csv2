@@ -4539,9 +4539,21 @@ TX：`--regex 'x?^*?a'` 在 `x` 這一行上永不結束，迴圈在 ICU 裡。T
   format other tools read.
   只修 `--regex` 的 TY：`--json` 也會少那個字元，而它是其他工具讀的格式。
 
-- [ ] A: `x?^*?a` and `(a+)+b` end with rc=1 naming the record within the limit, in the parallel search too, ordinary patterns are unaffected, a bad `CSV2_REGEX_TIME_LIMIT_MS` is refused (T383a-f); green on eight platforms
-- [ ] B: a leading U+FEFF survives `--regex`, `--json`, the report and `--normalize`, the file's BOM is still stripped (T384a-f); green on eight platforms
-- [ ] C: a header cell is named as a header row in a `--regex` refusal, single-threaded and parallel alike (T385a-c); green on eight platforms
+- [x] A: `x?^*?a` and `(a+)+b` end with rc=1 naming the record within the limit, in the parallel search too, ordinary patterns are unaffected, a bad `CSV2_REGEX_TIME_LIMIT_MS` is refused (T383a-f); green on eight platforms
+- [x] B: a leading U+FEFF survives `--regex`, `--json`, the report and `--normalize`, the file's BOM is still stripped (T384a-f); green on eight platforms
+- [x] C: a header cell is named as a header row in a `--regex` refusal, single-threaded and parallel alike (T385a-c); green on eight platforms
+
+**Done (2026-12-12).** Run 48938768398 (`4995aeb`) green on all eight; the
+Linux guest suite 0 FAIL. Two corrections on the way: TX's own `x?^*?a`
+finishes in the Linux guest's ICU (only macOS's loops), so T383 stops
+`(a+)+b` on every platform and asks of `x?^*?a` only that it never hangs
+(T383a2); and the watchdog's temp-file removal moved into Platform.swift,
+since UCRT spells unlink `_unlink` and the first run failed to build on
+Windows.
+**完成（2026-12-12）。** 第 48938768398 次執行（`4995aeb`）八個平台全綠；Linux guest 完整測試 0 FAIL。途中兩處修正：
+TX 自己的 `x?^*?a` 在 Linux guest 的 ICU 裡會結束（只有 macOS 的會迴圈），所以 T383 在每個平台都以 `(a+)+b` 驗證停下，
+對 `x?^*?a` 只要求絕不卡住（T383a2）；看門狗刪暫存檔的動作移進 Platform.swift，因為 UCRT 把 unlink 拼成 `_unlink`，
+第一次執行在 Windows 上建置失敗。
 
 ## 待決問題
 
