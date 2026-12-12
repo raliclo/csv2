@@ -18660,15 +18660,25 @@ echo "--- T357: publish_matrix.zsh lets its EXIT trap run / T357：publish_matri
 # 每次發布都在 $TMPDIR 留下約 64M。只要腳本有那個 trap，就不得有任何一行 exec（a）。
 # 負控組（b）把舊的那一行放回一份複本，必須被抓到。
 _t357_execs() { LC_ALL=C grep -c -E '^[[:space:]]*exec[[:space:]]' "$1" | tr -d ' ' }
-if LC_ALL=C grep -qF "trap 'rm -rf -- \"\$tmp\"' EXIT" "$ROOT/publish_matrix.zsh"; then
+# TZ. The Linux guest's payload does not carry publish_matrix.zsh; skip there,
+# as T360 does for release.zsh, rather than report the missing file as a
+# wrong script.
+# TZ。Linux guest 的 payload 沒有帶 publish_matrix.zsh；那裡略過，與 T360 對 release.zsh 的做法相同，而不是把
+# 缺檔報成腳本錯誤。
+if [[ ! -f $ROOT/publish_matrix.zsh ]]; then
+    T357_SKIPPED=1
+    skipt "T357 publish_matrix.zsh lets its EXIT trap run / publish_matrix.zsh 讓它的 EXIT trap 執行 (no publish_matrix.zsh in this tree / 這棵樹裡沒有 publish_matrix.zsh)"
+elif LC_ALL=C grep -qF "trap 'rm -rf -- \"\$tmp\"' EXIT" "$ROOT/publish_matrix.zsh"; then
     assert_eq "$(_t357_execs "$ROOT/publish_matrix.zsh")" "0" \
         "T357a publish_matrix.zsh has an EXIT trap and no exec that would skip it / publish_matrix.zsh 有 EXIT trap，且沒有會跳過它的 exec"
 else
     bad "T357a publish_matrix.zsh no longer sets the EXIT trap this case is about; update T357 / publish_matrix.zsh 已不再設定本案例所針對的 EXIT trap；請更新 T357"
 fi
-{ cat "$ROOT/publish_matrix.zsh"; print -r -- 'exec ./publish.zsh "$VERSION" --publish'; } > "$TMP/t357.zsh"
-assert_eq "$(_t357_execs "$TMP/t357.zsh")" "1" \
-    "T357b with the old exec line put back, the check sees it / 把舊的 exec 那一行放回去，檢查看得到它"
+if [[ -f $ROOT/publish_matrix.zsh ]]; then
+    { cat "$ROOT/publish_matrix.zsh"; print -r -- 'exec ./publish.zsh "$VERSION" --publish'; } > "$TMP/t357.zsh"
+    assert_eq "$(_t357_execs "$TMP/t357.zsh")" "1" \
+        "T357b with the old exec line put back, the check sees it / 把舊的 exec 那一行放回去，檢查看得到它"
+fi
 
 echo "--- T358: the macOS binary declares the minimum macOS the build states / T358：macOS 執行檔宣告的最低版本，就是建置腳本寫明的那一個 ---"
 # Until 2026-11-07 the floor was whatever macOS ran the build (v0.2.0: 26.0,
@@ -18708,6 +18718,13 @@ echo "--- T359: swift_windows_env.zsh picks the newest installed Swift / T359：
 # 一個已刪除的 6.4.1，兩種寫法各一，與升級前開啟的 shell 相同；兩者都被移除，其餘不動（b）。SDKROOT
 # 指向 6.10.0 的 SDK（c）。沒有完整的一對時，helper 不動 PATH 與 SDKROOT（d）。不在 Windows 上時
 # 什麼都不改（T359）。原本寫成 T357，rebase 時上游已用掉 T357 與 T358，因此改號。
+# TZ. The Linux guest's payload does not carry swift_windows_env.zsh: skip
+# there, as T360 does for release.zsh.
+# TZ。Linux guest 的 payload 沒有帶 swift_windows_env.zsh：那裡略過，與 T360 對 release.zsh 的做法相同。
+if [[ ! -f $ROOT/swift_windows_env.zsh ]]; then
+    T359_SKIPPED=1
+    skipt "T359 swift_windows_env.zsh picks the newest installed Swift / swift_windows_env.zsh 挑出最新安裝的 Swift (no swift_windows_env.zsh in this tree / 這棵樹裡沒有 swift_windows_env.zsh)"
+else
 _t359_sw=$TMP/t359/Programs/Swift
 mkdir -p "$_t359_sw"/Toolchains/{6.4.1,6.9.0,6.10.0,6.11.0}+Asserts/usr/bin \
          "$_t359_sw"/Runtimes/{6.9.0,6.10.0}/usr/bin \
@@ -18741,6 +18758,7 @@ fi
 _t359_help=$(zsh "$ROOT/swift_windows_env.zsh" --help 2>&1)
 assert_eq "$? $(print -r -- "$_t359_help" | grep -c 'Source this')" "0 1" \
     "T359e --help prints the header and exits 0 / --help 印出檔頭並以 0 結束"
+fi
 
 echo
 echo "--- T360: release.zsh names the Windows binary csv2.exe from uname / T360：release.zsh 依 uname 把 Windows 的執行檔定為 csv2.exe ---"
@@ -19108,7 +19126,9 @@ fi
 (( ${T324_SKIPPED:-0} )) && (( want_skip += 1 ))
 (( ${T328_SKIPPED:-0} )) && (( want_skip += 1 ))
 (( ${T329_SKIPPED:-0} )) && (( want_skip += 1 ))
+(( ${T357_SKIPPED:-0} )) && (( want_skip += 1 ))
 (( ${T358_SKIPPED:-0} )) && (( want_skip += 1 ))
+(( ${T359_SKIPPED:-0} )) && (( want_skip += 1 ))
 (( ${T337_SKIPPED:-0} )) && (( want_skip += 1 ))
 (( ${T332_SKIPPED:-0} )) && (( want_skip += 1 ))
 (( ${T354_SKIPPED:-0} )) && (( want_skip += 1 ))
