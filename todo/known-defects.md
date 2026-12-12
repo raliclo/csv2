@@ -15849,3 +15849,30 @@ insert 80 (want 65,91) [65,91) [97,98)
 六個 `-E` 案例：以 Apple clang 對未修正的標頭建置時 `make test` 失敗（`'a[A-Z]*PP' on 'aXPP' expected 1 got 0`），
 修正後 Apple clang 與 gcc 16 都 ALL TESTS PASSED。csv2 的 T241a 仍以 zsh 抽取、T375 仍在：未修正的 ugrep（例如 brew 7.8.5）
 依然可能出現在某些節點上。
+
+## TX. `--regex 'x?^*?a'` 在內容為 `x` 的一行上永不結束（ICU／NSRegularExpression，2026-12-12 發現，未修）
+
+來源：第 17 階段 A（`exp/17A-required-literal`）的差分模糊測試，1500 個隨機樣式，比較 dfddc40 與新建置。
+樣式 `#{0,2}^*?[]a]|  ` 讓**兩個**建置都卡住，所以不是 17A 帶來的；縮到最小如下（M4，macOS，dfddc40 建置，
+每個樣式等 3 秒）：
+
+```
+$ printf 'x\n' > h5.txt
+$ csv2 -contains 'x?^*?a' --regex -i h5.txt     # 3 秒後仍在跑，CPU 100%
+HANG
+$ csv2 -contains 'x?^*a'  --regex -i h5.txt     # rc=0，立刻結束
+$ csv2 -contains 'x?^a'   --regex -i h5.txt     # rc=0
+$ printf '#\n' > h5.txt
+$ csv2 -contains '#?^*?a' --regex -i h5.txt     # HANG
+$ printf 'a\n' > h5.txt
+$ csv2 -contains '#?^*?a' --regex -i h5.txt     # rc=0
+```
+
+條件看來是：可省略的字元吃掉了整行、其後是**惰性**量詞套在零寬錨點上（`^*?`），然後還要再比對一個字元。
+貪婪的 `^*`、`^+?` 都會結束。csv2 只是把樣式交給 `NSRegularExpression`，迴圈在 ICU 裡，所以這多半是 ICU 的
+問題；尚未在 Linux（swift-corelibs-foundation 也用 ICU）與 Windows 上確認，也還沒查上游。沒有修：一個合理的
+樣式不會把量詞放在錨點上，而 csv2 這一側能做的只有拒絕這類樣式或加逾時，兩者都需要先討論。
+
+`--regex 'x?^*?a'` never returns on a line holding `x` (likewise `#?^*?a` on `#`); the greedy `^*` and `^+?`
+finish. Found by the Phase 17 A differential fuzz, where the dfddc40 build hangs the same way, so it predates 17A.
+The loop is inside NSRegularExpression (ICU). Not fixed; not yet checked on Linux or Windows, nor upstream.
