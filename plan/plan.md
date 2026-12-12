@@ -4375,10 +4375,75 @@ ASCII, so a non-UTF-8 line still reaches the matcher and is refused.
 - Linking ugrep / RE-flex: still rejected, as in Phase 16.
   連結 ugrep／RE-flex：與第 16 階段相同，仍否決。
 
-- [ ] A: prefiltered output equals unfiltered byte for byte on every pattern shape in `search_speed.zsh` and on shapes that must decline (T379); CI faster on its rows; cherry-picked
-- [ ] B: output, record numbers and chunk-boundary runs equal the per-line skip (T380); CI faster on literal and prefiltered rows; cherry-picked
-- [ ] C: `(?i)` prefilter equals unfiltered byte for byte, `ſ`/`K` lines still match, non-ASCII needles decline (T381); CI faster on its row; cherry-picked
-- [ ] D: byte search gives ICU's output and counts byte for byte, non-UTF-8 still refused (T382); CI faster on the alternation row; cherry-picked
+**Results (2026-12-12).** All four branches were green on all eight
+platforms with no MISMATCH: A `fe51763` run 48912081942, B `82bed32` run
+48907391773, C `c96f774` run 48906213899, D `45a7387` run 48906322351. Each
+row below is the CI time over the baseline's, for the rows the item
+targets. Runners vary between runs: in the same runs the rows an item does
+not touch came out at 0.95-1.05 on most platforms and 1.2-1.35 on the
+musl and Windows x86_64 jobs, so a target ratio is read against that.
+**結果（2026-12-12）。** 四條分支在八個平台上全綠、沒有 MISMATCH：A `fe51763`（第 48912081942 次）、B `82bed32`
+（48907391773）、C `c96f774`（48906213899）、D `45a7387`（48906322351）。下表是目標列的 CI 時間除以基準。runner
+每次不同：同一批執行裡、該項沒碰到的列，多數平台是 0.95–1.05，musl 與 Windows x86_64 是 1.2–1.35，所以目標列的倍數要
+對照這個讀。
+
+| item / 項目 | rows / 目標列 | new / baseline，八個平台 |
+|---|---|---|
+| A | class, class and plus, anchor, word, dot star, no match | 0.11-0.27 |
+| A | interval | 0.27-0.43 |
+| A | frequent | 0.58-0.79 |
+| B | literal | 0.44-0.79 |
+| C | ignore case | 0.11-0.22 |
+| D | alternation | 0.70-0.98 (about 0.8 against the untouched rows) |
+
+All four were kept. On M4 the four together, against dfddc40 (seconds,
+best of 3, output identical on all eleven shapes): literal 0.38 -> 0.17,
+alternation 1.17 -> 0.81, class 1.76 -> 0.18, class and plus 1.87 -> 0.18,
+interval 1.91 -> 0.57, anchor 1.16 -> 0.08, word 1.76 -> 0.12, ignore case
+2.16 -> 0.19, dot star 1.89 -> 0.13, frequent 2.60 -> 1.46, no match
+1.60 -> 0.06. What remains in "frequent" and "alternation" is the output of
+500,000 and 268,042 hits, the separate track rejected above.
+四項全部保留。M4 上四項合起來對 dfddc40（秒，三次取最佳，十一種形狀輸出完全相同）：一般子字串 0.38 -> 0.17、
+交替 1.17 -> 0.81、類別 1.76 -> 0.18、類別加 + 1.87 -> 0.18、區間 1.91 -> 0.57、錨點 1.16 -> 0.08、`\b` 1.76 -> 0.12、
+(?i) 2.16 -> 0.19、`.*` 1.89 -> 0.13、高命中 2.60 -> 1.46、無命中 1.60 -> 0.06。「高命中」與「交替」剩下的是 50 萬與
+268,042 筆命中的輸出，即上面否決為另一條工作的那部分。
+
+**Where the build differs from the text above, decided while building:**
+**實作時定案、與上文不同之處：**
+- A keeps every literal run of two bytes or more per alternative (at most
+  four, longest then rarest first), and a line is a candidate only if it
+  holds all of some alternative's runs. With the best run alone,
+  `id=[0-9]{6}9 ` searched for `id=`, which is on every line, and got
+  slower than no prefilter; requiring `9 ` too is what made it 0.27-0.43.
+  A one-byte run does not count (it is on nearly every line), and an anchor
+  now only ends a run, so Phase 16 C's "an anchor declines" no longer holds
+  (T374c changed with it).
+  A 對每個分支保留所有兩個位元組以上的字面段（最多四段，最長、再最少見者在前），一行要含某個分支的全部段才是
+  候選行。只用最好的一段時，`id=[0-9]{6}9 ` 找的是每一行都有的 `id=`，比不預篩還慢；同時要求 `9 ` 才得到
+  0.27–0.43。單一位元組的段不算（幾乎每一行都有）；錨點現在只切斷一段，所以第 16 階段 C 的「錨點放棄」不再成立
+  （T374c 隨之修改）。
+- Integrated, B searches each alternative's first literal and checks the
+  others only on the line holding the hit (T379h), and C's case folding
+  lives in B's needle search (memchr on both cases of the rarest letter).
+  After `(?i)` the rest is read by A, so C covers `(?i)` plus a class too
+  (T381h), not only a literal alternation.
+  整合之後，B 只搜尋每個分支的第一個字面字串，其餘只在含命中的那一行上檢查（T379h）；C 的大小寫折疊放在 B 的
+  needle 搜尋裡（對最少見字母的兩種大小寫各做 memchr）。`(?i)` 之後由 A 讀取，所以 C 也涵蓋 `(?i)` 加字元類別
+  （T381h），不只純字面交替。
+- D: the matcher only answers whether a cell matches and the report prints
+  no count, so "every count it prints" is vacuous; leftmost-first order and
+  overlaps cannot change a yes or no.
+  D：比對器只回答一格有沒有命中，報告也不印計數，所以「印出的每一個計數」不適用；最左優先的順序與重疊改變不了是或否。
+- Two existing defects were found and recorded, not fixed: TX (a pattern
+  such as `x?^*?a` makes ICU loop forever) and TY (Foundation drops a
+  leading U+FEFF before `--regex` sees a cell). Both behave as before.
+  找到兩個既有缺陷，記錄但未修：TX（`x?^*?a` 這類樣式讓 ICU 永不結束）與 TY（Foundation 在 `--regex` 看到一格之前
+  丟掉開頭的 U+FEFF）。兩者行為都與之前相同。
+
+- [x] A: prefiltered output equals unfiltered byte for byte on every pattern shape in `search_speed.zsh` and on shapes that must decline (T379a-h); CI faster on its rows; cherry-picked
+- [x] B: output, record numbers and chunk-boundary runs equal the per-line skip (T380a-v); CI faster on literal and prefiltered rows; cherry-picked
+- [x] C: `(?i)` prefilter equals unfiltered byte for byte, `ſ`/`K` lines still match, non-ASCII needles decline (T381a-h); CI faster on its row; cherry-picked
+- [x] D: byte search gives ICU's output byte for byte, non-UTF-8 still refused (T382a-d); CI faster on the alternation row; cherry-picked
 - [ ] `perf-17` recorded on M4 and the Linux guest suite at 0 FAIL after the picks
 
 ## 待決問題
