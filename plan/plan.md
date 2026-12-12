@@ -4274,6 +4274,113 @@ CR 之外沒有東西要驗證，而含 CR 的行永遠不會被略過。`.csv2`
 - [x] B (`.lines` only, see above): prefiltered output equals the full parse byte for byte, including record numbers after a hit-free stretch, lines holding a CR, and searches that must decline (T373a–e); `perf-B` recorded
 - [x] C (`.lines`, as B): prefiltered `--regex` equals the unfiltered output byte for byte; a flag, anchor, dot, empty alternative or escape declines; a non-UTF-8 line without the literals is still refused (T374a–d); `perf-C` recorded
 
+## Phase 17: closer to ugrep, measured on eight platforms / 第 17 階段：向 ugrep 靠近，在八個平台上量測
+
+**Why.** CI run 48882151949 (`46df581`, `verifications/search_speed.zsh`,
+212 MB, 2,000,000 lines) is the baseline. On every platform csv2 is 10-20x
+slower than our ugrep fork (`v7.8.5-fork.6`) on a plain substring and
+40-140x slower on the eight `--regex` shapes Phase 16 C declines, which
+take 2.5-4.5 s whether they hit or not (macOS x86_64: 6-12 s). Reading the
+fork's `lib/pattern.cpp` and `lib/matcher.cpp` showed four ideas csv2 does
+not use yet: search the whole buffer before finding lines; look for the
+needle's rarest byte with `memchr`, then a second rare byte at a fixed
+offset, then the rest; take a required literal out of any pattern, not only
+out of pure literal alternations; and match both cases of a letter for
+`(?i)`. ugrep is slow on one shape, `item/[0-9]+ status=500` (0.42-0.71 s,
+the others ~0.1 s): it appears to search for the prefix `item/`, which is on
+every line. A rarer required literal (` status=500`) should not be.
+**為什麼。** CI 第 48882151949 次執行（`46df581`，`verifications/search_speed.zsh`，212 MB、200 萬行）是基準。
+每個平台上，csv2 在一般子字串上比我們的 ugrep fork（`v7.8.5-fork.6`）慢 10–20 倍；在第 16 階段 C 放棄預篩的
+八種 `--regex` 形狀上慢 40–140 倍，不論命中與否都要 2.5–4.5 秒（macOS x86_64 是 6–12 秒）。讀 fork 的
+`lib/pattern.cpp` 與 `lib/matcher.cpp`，看到 csv2 還沒用的四個做法：先在整個緩衝區找，再找所在的行；用 `memchr`
+找 needle 最少見的位元組，再查固定位移上第二少見的位元組，最後才比整串；從任何樣式取出必含的字面字串，而不只是
+純字面的交替；`(?i)` 時同時找一個字母的兩種大小寫。ugrep 在 `item/[0-9]+ status=500` 這一種上慢（0.42–0.71 秒，
+其他約 0.1 秒）：看起來它找的是每一行都有的前綴 `item/`。挑較少見的必含字串（` status=500`）就不該慢。
+
+**Run as parallel experiments, kept only when CI says so.** Each item is
+built on its own branch `exp/17X-*` from the commit that adds this phase,
+with its own tests, and pushed so the release-build workflow builds, tests
+and times it on all eight platforms. An item is cherry-picked onto
+`develop` only when its run is green on all eight, `search_speed.zsh`
+reports no MISMATCH, and its target rows are faster than the baseline on
+every platform with no other row slower beyond run-to-run noise. Items that
+lose stay recorded here with their numbers. After the picks, M4 records
+`perf-17` with `perf_record.zsh` and the Linux guest runs the suite.
+**以並行實驗進行，只保留 CI 說好的。** 每一項在自己的分支 `exp/17X-*` 上，從加入本階段的 commit 開始做，帶著
+自己的測試，推送後由 release-build workflow 在八個平台上建置、測試、計時。只有在八個平台全綠、`search_speed.zsh`
+沒有 MISMATCH、目標那幾列在每個平台都比基準快、而且其他列沒有超出執行間雜訊的變慢時，才 cherry-pick 到
+`develop`。沒過的項目連同數字留在這裡。挑完之後，M4 以 `perf_record.zsh` 記錄 `perf-17`，Linux guest 跑一次完整測試。
+
+The limits of Phase 16 still hold: a prefilter runs on `.lines` only (on
+`.csv`/`.csv2` every record must be validated), a line holding a CR is
+never skipped, and under `--regex` a line is skipped only if it is all
+ASCII, so a non-UTF-8 line still reaches the matcher and is refused.
+第 16 階段的限制照舊：預篩只用於 `.lines`（`.csv`／`.csv2` 每一筆都要驗證）、含 CR 的行絕不略過、`--regex`
+下只略過全為 ASCII 的行，所以非 UTF-8 的行仍會到達比對器並被拒絕。
+
+- **A. Required literal for any `--regex`** (`exp/17A-required-literal`,
+  T379). Parse the pattern conservatively and return a set of literals such
+  that every match contains at least one: per top-level alternative, the
+  longest run of plain characters that is not under a quantifier allowing
+  zero or repeating it (`?`, `*`, `{0,n}`, and the character a `+` or `{n}`
+  binds to); prefer the run whose rarest byte is rarest. Decline (nil) on
+  anything not understood: inline flags, `(?x)`, `\Q...\E`, back-references,
+  lookaround, an alternative with no literal. `\b`, `^`, `$`, a class and
+  `.` end a run but do not decline. Replaces `literalAlternatives` in
+  `lineSkip`; the matcher still decides every candidate line.
+  **A. 任何 `--regex` 的必含字面字串**（`exp/17A-required-literal`，T379）。保守地解析樣式，回傳一組字面字串，
+  使每一次命中至少含其中之一：每個頂層分支取最長的一段普通字元，且不在允許零次或會重複它的量詞之下（`?`、`*`、
+  `{0,n}`，以及 `+` 或 `{n}` 所綁的那個字元）；同長時取「最少見位元組更少見」的那段。看不懂的一律放棄（nil）：
+  行內旗標、`(?x)`、`\Q...\E`、反向參照、環視、沒有字面字串的分支。`\b`、`^`、`$`、字元類別與 `.` 只會切斷一段，
+  不會放棄。它取代 `lineSkip` 裡的 `literalAlternatives`；每一條候選行仍由比對器判定。
+- **B. Whole-buffer needle search** (`exp/17B-buffer-search`, T380). In
+  `RecordParser.feed()`, with a `.lines` prefilter, find the next needle in
+  the chunk first (memchr on the needle's rarest byte from a fixed byte
+  frequency table, check the second rarest at its offset, then compare the
+  rest), and only then the line around it; the lines before it are counted
+  and passed over in bulk, except that a range holding a CR, or a non-ASCII
+  byte under `--regex`, falls back to the per-line path. Output, record
+  numbers, offsets and line numbers equal the per-line skip, across chunk
+  boundaries. Serves `-contains` and every `--regex` prefilter.
+  **B. 在整個緩衝區裡找 needle**（`exp/17B-buffer-search`，T380）。在 `RecordParser.feed()` 中、有 `.lines`
+  預篩時，先在這一塊裡找下一個 needle（依固定的位元組頻率表，對 needle 最少見的位元組用 memchr，再查第二少見的
+  位元組在它的位移上，最後比其餘），之後才找它所在的行；之前的行批次計數、略過——只是含 CR 的區段、或 `--regex`
+  下含非 ASCII 位元組的區段，退回逐行路徑。輸出、紀錄編號、位移與行號都和逐行略過相同，跨越 chunk 邊界也一樣。
+  `-contains` 與每一個 `--regex` 預篩都受益。
+- **C. `(?i)` prefilter** (`exp/17C-ignore-case`, T381). A pattern that is
+  `(?i)` followed by a pure literal alternation prefilters ASCII
+  case-insensitively; a needle holding a non-ASCII byte declines. ICU's
+  `(?i)` also matches `s` to `ſ` (U+017F) and `k` to `K` (U+212A); such a
+  line is not ASCII, so it is never skipped and the matcher decides it.
+  **C. `(?i)` 的預篩**（`exp/17C-ignore-case`，T381）。`(?i)` 後面接純字面交替的樣式，以 ASCII 不分大小寫預篩；
+  needle 含非 ASCII 位元組時放棄。ICU 的 `(?i)` 也讓 `s` 對到 `ſ`（U+017F）、`k` 對到 `K`（U+212A）；這樣的行不是
+  ASCII，所以永遠不會被略過，交給比對器判定。
+- **D. Literal alternation without ICU** (`exp/17D-literal-verify`, T382).
+  When the pattern is a pure literal alternation, decide each cell with a
+  byte search instead of `NSRegularExpression`; the output, including every
+  count it prints, is byte-identical to ICU's, and a non-UTF-8 cell is still
+  refused.
+  **D. 純字面交替不經 ICU**（`exp/17D-literal-verify`，T382）。樣式是純字面交替時，以位元組搜尋判定每一格，
+  而不是 `NSRegularExpression`；輸出（包括印出的每一個計數）與 ICU 的逐位元組相同，非 UTF-8 的儲存格仍被拒絕。
+
+**Rejected / 否決：**
+- Bitap and predict-match hashing (ugrep's `bit_`, `pma_`) for patterns with
+  no literal: none of the ten timed shapes needs them, and such a pattern
+  still pays the parser for every line.
+  為沒有字面字串的樣式做 bitap 與預測雜湊（ugrep 的 `bit_`、`pma_`）：計時的十種形狀沒有一種需要，而這種樣式
+  仍要為每一行付解析器的成本。
+- The per-hit output cost (~2 µs a hit, the "frequent" row): a separate
+  track, since it is the sink, not the search.
+  每一筆命中的輸出成本（約 2 微秒，「高命中」那一列）：另一條工作，那是 sink 而不是搜尋。
+- Linking ugrep / RE-flex: still rejected, as in Phase 16.
+  連結 ugrep／RE-flex：與第 16 階段相同，仍否決。
+
+- [ ] A: prefiltered output equals unfiltered byte for byte on every pattern shape in `search_speed.zsh` and on shapes that must decline (T379); CI faster on its rows; cherry-picked
+- [ ] B: output, record numbers and chunk-boundary runs equal the per-line skip (T380); CI faster on literal and prefiltered rows; cherry-picked
+- [ ] C: `(?i)` prefilter equals unfiltered byte for byte, `ſ`/`K` lines still match, non-ASCII needles decline (T381); CI faster on its row; cherry-picked
+- [ ] D: byte search gives ICU's output and counts byte for byte, non-UTF-8 still refused (T382); CI faster on the alternation row; cherry-picked
+- [ ] `perf-17` recorded on M4 and the Linux guest suite at 0 FAIL after the picks
+
 ## 待決問題
 
 1. ~~submodule 掛在哪裡~~ —— 已定：`sos/csv2`。
