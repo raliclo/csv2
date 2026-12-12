@@ -1570,11 +1570,10 @@ func runSelect(_ o: Options) throws {
         return (needles, o.regex)
     }()
     if let (needles, asciiOnly) = lineSkip {
-        parser.skipLine = { line in
-            if asciiOnly { for b in line where b >= 0x80 { return false } }
-            for n in needles where bufferContains(line, n) { return false }
-            return true
-        }
+        // Phase 17 B: the parser searches the chunk for the needles itself and
+        // passes over the lines before the next hit in bulk (Core.swift feed()).
+        // 第 17 階段 B：解析器自己在這一塊裡找 needle，批次略過下一個命中之前的行（Core.swift 的 feed()）。
+        parser.prefilter = LinePrefilter(needles: needles, asciiOnly: asciiOnly)
         Logger.shared.debug("select: .lines prefilter on (\(needles.count) literal\(needles.count == 1 ? "" : "s")); lines without one are counted, not parsed")
     }
     while !parser.stopped, let chunk = plan.source.next() {

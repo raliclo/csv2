@@ -1217,6 +1217,27 @@ enum Platform {
         #endif
     }
 
+    // -----------------------------------------------------------------
+    // MARK: - Byte search / 位元組搜尋
+    // -----------------------------------------------------------------
+
+    /// The index of the first `byte` in `base[0..<count]`, or nil. libc's
+    /// memchr: vectorised on every C library csv2 links (Darwin, glibc, musl,
+    /// ucrt), which a Swift loop over a buffer is not. Phase 17 B.
+    /// `base[0..<count]` 中第一個 `byte` 的索引，沒有則為 nil。用 libc 的 memchr：在 csv2 連結的每個
+    /// C 函式庫上（Darwin、glibc、musl、ucrt）都是向量化的，Swift 的逐位元組迴圈不是。第 17 階段 B。
+    @inline(__always)
+    static func firstByte(_ byte: UInt8, in base: UnsafePointer<UInt8>, count: Int) -> Int? {
+        guard count > 0, let p = memchr(base, Int32(byte), count) else { return nil }
+        return UnsafeRawPointer(base).distance(to: UnsafeRawPointer(p))
+    }
+
+    /// memcmp(a, b, count) == 0.
+    @inline(__always)
+    static func bytesEqual(_ a: UnsafePointer<UInt8>, _ b: UnsafePointer<UInt8>, count: Int) -> Bool {
+        memcmp(a, b, count) == 0
+    }
+
     static var name: String {
         #if canImport(Darwin)
         return "darwin"

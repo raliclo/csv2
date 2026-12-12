@@ -19946,6 +19946,162 @@ T378
 (( ${#_t378_fail} == 0 )) && ok "T378 19 --regex shapes from ugrep #573 and mid-line ^ give the written counts / 19 個來自 ugrep #573 與行中 ^ 的 --regex 樣式得到寫明的計數" \
     || bad "T378 ${(j:; :)_t378_fail} / 如上"
 
+echo "--- T380: the .lines prefilter searches the whole chunk and passes over lines in bulk (Phase 17 B) / T380：.lines 預篩在整塊裡搜尋、批次略過行（第 17 階段 B） ---"
+# Phase 17 B moves the needle search from each line to the chunk: memchr on
+# the needle's rarest byte, then the line around the hit; the complete lines
+# before it are counted and passed over at once, except that a CR, or under
+# --regex a byte >= 0x80, ends the bulk range and its line takes the per-line
+# path. The reference is the same search under --debug=trace, which turns the
+# prefilter off (T373). The fixtures put hits on the first and last line (no
+# trailing LF), long hit-free stretches, a CR and non-ASCII bytes inside such
+# a stretch, lines longer than the 64 KiB read chunk, a needle split by a
+# chunk boundary and one starting exactly on it. The record numbers are also
+# written out, and (a) pins the number of records passed over, which is the
+# per-line skip's count on the same file: a bulk count off by one moves every
+# later record number and that count.
+# 第 17 階段 B 把 needle 的搜尋從每一行移到整塊：先以 memchr 找 needle 最少見的位元組，再找命中所在的行；之前的完整
+# 行一次計數、略過——只是 CR、或 --regex 下 >= 0x80 的位元組，會結束批次範圍，它所在的行走逐行路徑。對照是同一個搜尋
+# 在 --debug=trace 下的結果，那會關掉預篩（T373）。fixture 把命中放在第一行與最後一行（無結尾換行）、長段無命中的
+# 行、這樣一段裡的 CR 與非 ASCII 位元組、比 64 KiB 讀取區塊還長的行、被區塊邊界切開的 needle，以及恰好從邊界開始的
+# needle。紀錄號也寫死在這裡；(a) 釘住被略過的紀錄數，也就是逐行略過在同一個檔案上的數字：批次計數差一，之後每一個
+# 紀錄號與那個數字都會跟著錯。
+# ---------------------------------------------------------------------
+# _t380_same DESC ARGS... : prefiltered and --debug=trace give the same stdout,
+# rc and stderr (trace's own timestamped log lines removed).
+# _t380_same DESC ARGS...：預篩與 --debug=trace 的 stdout、rc 與 stderr（去掉 trace 自己帶時間戳的 log 行）相同。
+_t380_same() {
+    local desc=$1; shift
+    local o1 o2 e1 e2 r1 r2
+    o1=$("$CSV2" "$@" 2>$TMP/t380_e1); r1=$?
+    o2=$("$CSV2" "$@" --debug=trace 2>$TMP/t380_e2); r2=$?
+    e1=$(<$TMP/t380_e1)
+    e2=$(grep -v '^csv2: [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T' $TMP/t380_e2)
+    if [[ $o1 == "$o2" && $r1 == $r2 && $e1 == "$e2" ]]; then
+        ok "$desc (rc=$r1)"
+    else
+        bad "$desc: stdout $([[ $o1 == "$o2" ]] && echo same || echo differs), rc $r1/$r2, stderr $([[ $e1 == "$e2" ]] && echo same || echo differs) / 預篩與完整解析不同"
+    fi
+}
+_t380_pad() {   # FILE TARGET CHAR: append a line of CHAR so the next line starts at byte TARGET
+    local cur=$(wc -c < "$1" | tr -d ' ')
+    local n=$(( $2 - cur - 1 )) pad=''
+    pad=${(l:$n::$3:)pad}
+    printf '%s\n' "$pad" >> "$1"
+}
+# F1: hits on line 1, line 30002 and the last line (no LF), 60000 filler lines.
+# F1：命中在第 1 行、第 30002 行與最後一行（無換行），60000 行填充。
+{
+    printf 'MIT first\n'
+    printf 'filler line %d ok\n' {1..30000}
+    printf 'mid MIT\n'
+    printf 'filler line %d ok\n' {30001..60000}
+    printf 'MIT last'
+} > $TMP/t380_f1
+_t380_dbg=$("$CSV2" -contains MIT -debug -i $TMP/t380_f1 2>&1 >/dev/null)
+if [[ $_t380_dbg == *"prefilter on (1 literal)"* && $_t380_dbg == *"passed over 59981 records"* ]]; then
+    ok "T380a 60000 hit-free lines: the prefilter passes over 59981, the per-line skip's count (the other 19 cross a 64 KiB chunk) / 6 萬行無命中：預篩略過 59981 筆，與逐行略過相同（另 19 行跨越 64 KiB 區塊）"
+else
+    bad "T380a $(print -r -- $_t380_dbg | grep -i prefilter | tr '\n' ' ') / 訊息如上"
+fi
+assert_eq "$("$CSV2" -contains MIT --json -i $TMP/t380_f1 | sed -n 's/.*"record":\([0-9]*\),.*"line":\([0-9]*\)}/\1:\2/p' | tr '\n' ' ')" \
+    '1:1 30002:30002 60003:60003 ' \
+    "T380b record and line numbers after 30000-line hit-free stretches, last line without LF / 3 萬行無命中之後的紀錄號與行號，最後一行無換行"
+_t380_same "T380c F1 --json, meta total included, equals the full parse / F1 的 --json（含 meta 總數）與完整解析相同" -contains MIT --json -i $TMP/t380_f1
+_t380_same "T380d F1 --filter --physical equals the full parse / F1 的 --filter --physical 與完整解析相同" -contains MIT --filter --physical -i $TMP/t380_f1
+_t380_same "T380e a needle on no line (the zero-hit literal row) equals the full parse / 沒有任何一行含的 needle（零命中字面列）與完整解析相同" -contains zzqx --json -i $TMP/t380_f1
+# Alternation: one frequent needle and one on no line, and two that overlap.
+# 交替：一個常見的 needle 加一個沒有任何一行含的，以及兩個互相重疊的。
+_t380_same "T380f --regex 'filler line 7|zzqx' (one frequent, one absent) equals the full parse / 一常見一不存在的交替與完整解析相同" -contains 'filler line 7|zzqx' --regex --json -i $TMP/t380_f1
+_t380_same "T380g --regex 'T f|MIT|line 4' (overlapping needles) equals the full parse / 互相重疊的 needle 與完整解析相同" -contains 'T f|MIT|line 4' --regex --filter --physical -i $TMP/t380_f1
+
+# F2: a bare CR inside a hit-free stretch, and a CRLF file.
+# F2：無命中的一段裡有一個裸 CR，以及一個 CRLF 檔案。
+{
+    printf 'filler %d\n' {1..5000}
+    printf 'cr\rinside\n'
+    printf 'filler %d\n' {5001..9000}
+    printf 'MIT\n'
+    printf 'filler %d\n' {9001..9100}
+} > $TMP/t380_f2
+_t380_same "T380h a CR inside a hit-free stretch stops the bulk skip; output equals the full parse / 無命中的一段裡的 CR 中止批次略過；輸出與完整解析相同" -contains MIT --json -i $TMP/t380_f2
+assert_eq "$("$CSV2" -contains 'cr' --filter -i $TMP/t380_f2 | od -c | sed -n 1p | tr -s ' ')" "$(printf 'cr\rinside\n' | od -c | sed -n 1p | tr -s ' ')" \
+    "T380i the line holding the CR is still found, CR and all / 含 CR 的那一行仍被找到，CR 照原樣"
+{ for _t380_i in {1..3000}; do printf 'row %d\r\n' $_t380_i; done; printf 'MIT row\r\n'; printf 'row end\r\n' } > $TMP/t380_crlf
+_t380_same "T380j a CRLF file (a CR on every line) equals the full parse / CRLF 檔（每行都有 CR）與完整解析相同" -contains MIT --json -i $TMP/t380_crlf
+printf 'a\rb\rMIT\r' > $TMP/t380_cronly
+_t380_same "T380k a CR-only file is refused as before / 只用 CR 的檔案照舊被拒絕" -contains MIT -i $TMP/t380_cronly
+
+# F3: non-ASCII lines inside a hit-free stretch. Under --regex a line is passed
+# over only if it is all ASCII, so the non-UTF-8 one must still be refused,
+# naming record 4002; a valid UTF-8 line must not be.
+# F3：無命中的一段裡有非 ASCII 的行。--regex 下只略過全為 ASCII 的行，所以非 UTF-8 那一行仍必須被拒絕、指名第
+# 4002 筆；合法 UTF-8 的行則不能被拒絕。
+{
+    printf 'filler %d\n' {1..2000}
+    printf 'caf\xc3\xa9 ok\n'
+    printf 'filler %d\n' {2001..4000}
+    printf 'x\xffy\n'
+    printf 'filler %d\n' {4001..6000}
+    printf 'MIT\n'
+} > $TMP/t380_f3
+_t380_f3r=$("$CSV2" -contains 'MIT|zz' --regex -i $TMP/t380_f3 2>&1)
+if [[ $? -ne 0 && $_t380_f3r == *"record 4002"* && $_t380_f3r == *"not UTF-8"* ]]; then
+    ok "T380l under --regex a non-UTF-8 line deep in a hit-free stretch is still refused, naming record 4002 / --regex 下，深在無命中段落裡的非 UTF-8 行仍被拒絕，指名第 4002 筆"
+else
+    bad "T380l $(print -r -- $_t380_f3r | head -1) / 訊息如上"
+fi
+_t380_same "T380m the same refusal equals the full parse / 同樣的拒絕與完整解析相同" -contains 'MIT|zz' --regex -i $TMP/t380_f3
+_t380_same "T380n without --regex the non-ASCII lines are passed over; output equals the full parse / 不加 --regex 時非 ASCII 的行被略過；輸出與完整解析相同" -contains MIT --json -i $TMP/t380_f3
+{
+    printf 'filler %d\n' {1..2000}
+    printf 'caf\xc3\xa9 ok\n'
+    printf 'filler %d\n' {2001..6000}
+    printf 'MIT\n'
+} > $TMP/t380_f3u
+"$CSV2" -contains 'MIT|zz' --regex -i $TMP/t380_f3u >/dev/null 2>&1 || bad "T380o0 a valid UTF-8 line was refused under --regex / --regex 下合法的 UTF-8 行被拒絕"
+_t380_same "T380o under --regex a valid UTF-8 line in the stretch is not refused; output equals the full parse / --regex 下段落裡合法的 UTF-8 行不被拒絕；輸出與完整解析相同" -contains 'MIT|zz' --regex --json -i $TMP/t380_f3u
+
+# F4: lines longer than the 64 KiB chunk; a hit-free line starting exactly at
+# 131072; a needle split 196606|196607|196608; a needle starting exactly at
+# 262144; a 70000-byte line ending in the needle; a last line without LF.
+# F4：比 64 KiB 區塊還長的行；恰好從 131072 開始的無命中行；被切成 196606|196607|196608 的 needle；恰好從 262144
+# 開始的 needle；以 needle 結尾的 70000 位元組的行；無換行的最後一行。
+printf 'MIT a\n' > $TMP/t380_f4
+_t380_pad $TMP/t380_f4 131072 y
+printf 'no needle here\n' >> $TMP/t380_f4
+_t380_pad $TMP/t380_f4 196600 y
+printf 'abcdefMIT tail\n' >> $TMP/t380_f4
+_t380_pad $TMP/t380_f4 262144 y
+printf 'MIT at chunk start\n' >> $TMP/t380_f4
+_t380_w=''; _t380_w=${(l:69997::w:)_t380_w}
+printf '%sMIT\n' $_t380_w >> $TMP/t380_f4
+printf 'f %d\n' {1..10} >> $TMP/t380_f4
+printf 'end' >> $TMP/t380_f4
+assert_eq "$("$CSV2" -contains MIT --json -i $TMP/t380_f4 | sed -n 's/.*"record":\([0-9]*\),.*"line":\([0-9]*\)}/\1:\2/p' | tr '\n' ' ')" \
+    '1:1 5:5 7:7 8:8 ' \
+    "T380p long lines, a needle split by a chunk boundary and one starting on it are all found / 長行、被區塊邊界切開的 needle 與從邊界開始的 needle 都被找到"
+_t380_same "T380q F4 --json equals the full parse / F4 的 --json 與完整解析相同" -contains MIT --json -i $TMP/t380_f4
+_t380_same "T380r F4 through stdin (the same 64 KiB chunks) equals the full parse / F4 經 stdin（同樣 64 KiB 區塊）與完整解析相同" -contains MIT --filter --physical -i - < $TMP/t380_f4
+
+# -tail declines the prefilter and is unchanged; -count is unaffected.
+# -tail 不走預篩、結果不變；-count 不受影響。
+_t380_t=$("$CSV2" -contains MIT -tail 2 -debug -i $TMP/t380_f1 2>&1 >/dev/null)
+[[ $_t380_t != *prefilter* ]] && ok "T380s -tail declines the prefilter / -tail 不走預篩" || bad "T380s -tail took the prefilter / -tail 走了預篩"
+_t380_same "T380t -contains with -tail 2 equals the full parse / -contains 加 -tail 2 與完整解析相同" -contains MIT -tail 2 --json -i $TMP/t380_f1
+assert_eq "$("$CSV2" -count -i $TMP/t380_f1)" "60003" "T380u -count on F1 is 60003 / F1 的 -count 是 60003"
+# A first line of CR-separated records, hit-free, then an LF file: the CR
+# check must still see it, so the bulk skip may not pass over it.
+# 第一行是以 CR 分隔、無命中的紀錄，之後是 LF 檔：CR 檢查仍必須看到它，所以批次略過不能越過它。
+{ printf 'x\ry\rz\rw\n'; printf 'filler %d\n' {1..3000}; printf 'MIT\n' } > $TMP/t380_cr1
+"$CSV2" -contains MIT -i $TMP/t380_cr1 >/dev/null 2>&1
+if [[ $? -ne 0 ]]; then
+    _t380_same "T380v a hit-free first line of CR-separated records is still refused; equals the full parse / 無命中、以 CR 分隔的第一行仍被拒絕；與完整解析相同" -contains MIT -i $TMP/t380_cr1
+else
+    bad "T380v a hit-free first line of CR-separated records was accepted / 無命中、以 CR 分隔的第一行竟被接受"
+fi
+unfunction _t380_same _t380_pad
+unset _t380_dbg _t380_f3r _t380_t _t380_w _t380_i
+
 # T229's flag is consumed HERE, not in the block above, because T229 RUNS after
 # that block: its flag is not yet set when the block executes.
 #
