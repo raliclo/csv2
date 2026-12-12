@@ -15849,3 +15849,42 @@ insert 80 (want 65,91) [65,91) [97,98)
 六個 `-E` 案例：以 Apple clang 對未修正的標頭建置時 `make test` 失敗（`'a[A-Z]*PP' on 'aXPP' expected 1 got 0`），
 修正後 Apple clang 與 gcc 16 都 ALL TESTS PASSED。csv2 的 T241a 仍以 zsh 抽取、T375 仍在：未修正的 ugrep（例如 brew 7.8.5）
 依然可能出現在某些節點上。
+
+## TX. `--regex` 看不到儲存格開頭的 U+FEFF：Foundation 的 UTF-8 解碼把它當 BOM 丟掉，rc=0（2026-12-12 發現，未修）
+
+來源：做第 17 階段 D（純字面交替不經 ICU）時，為了讓位元組搜尋與 ICU 逐位元組相同，先查 `CellMatcher.matches`
+在交給 `NSRegularExpression` 之前做了什麼。它用 `String(bytes:encoding: .utf8)` 解碼，而在 macOS 上這個解碼會把
+**開頭**的 `EF BB BF` 丟掉——不只是檔案開頭，是任何一格的開頭。於是 `--regex` 判定的文字比檔案裡少一個字元：
+非 UTF-8 拒絕訊息說要避免「拿檔案裡不存在的位元組決定命中」，這裡是反面——拿少了位元組的文字決定。
+M4、csv2 0.2.5 (v0.2.4-39-gdfddc401)。下面的輸出把看不見的 U+FEFF 寫成 `<FEFF>`：
+
+```
+$ printf 'h\nx\xef\xbb\xbfy\n\xef\xbb\xbfab\nab\xef\xbb\xbf\n' > bom.csv
+$ csv2 -contains $'﻿' -i bom.csv            # 不加 --regex：三筆都含 U+FEFF
+1:1	h	x<FEFF>y
+2:1	h	ab
+3:1	h	ab<FEFF>
+$ csv2 -contains $'﻿' --regex -i bom.csv    # 第 2 筆不見了
+1:1	h	x<FEFF>y
+3:1	h	ab<FEFF>
+$ csv2 -contains '\x{FEFF}' --regex -i bom.csv   # 同上
+1:1	h	x<FEFF>y
+3:1	h	ab<FEFF>
+$ csv2 -contains '^ab$' --regex -i bom.csv       # 第 2 筆是 EF BB BF a b，卻被當成「整格就是 ab」
+2:1	h	ab
+```
+
+附帶觀察：上面報告裡第 2 筆印成 `ab`，同樣少了開頭的 U+FEFF（`csv2 -contains ab -i bom.csv | od -c` 第 2 筆是
+`a b \n`），`-get 2:1` 則是 `357 273 277 a b`，原樣。報告的輸出路徑看來也經過同一種解碼。Linux／Windows 的
+swift-corelibs-foundation 是否同樣丟掉它，未查。
+
+**第 17 階段 D 的處理**：不修，照抄。位元組搜尋只在「解碼後的 UTF-8 與原始位元組完全相同」時使用；開頭是 BOM
+（或解碼以任何方式改動了位元組）的格，仍交給 ICU 判定，所以這一條的行為在 D 前後相同，而且不論各平台的
+Foundation 怎麼解碼都相同。要修這一條時，`CellMatcher.matches` 的兩條路要一起改。
+
+`--regex` does not see a U+FEFF at the start of a cell: `String(bytes:encoding: .utf8)` drops a leading
+`EF BB BF` on macOS, from any cell, so the pattern is matched against text one character shorter than the
+file -- `^ab$` matches a cell holding `EF BB BF a b`, and `\x{FEFF}` misses it. The report output drops it
+too; `-get` does not. Not fixed. Phase 17 D copies the behaviour on purpose: the byte search is used only
+when the decoded UTF-8 equals the cell's bytes, and any other cell still goes to ICU, so this entry behaves
+the same before and after D, whatever each platform's Foundation does.
