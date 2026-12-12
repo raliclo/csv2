@@ -20424,8 +20424,8 @@ assert_eq "${(j:; :)_t382_nu}" "" \
 unfunction _t382_icu _t382_recs
 
 echo "--- T383: --regex stops a cell that runs past CSV2_REGEX_TIME_LIMIT_MS and names it (Phase 18 A, TX) / T383：--regex 停下超過 CSV2_REGEX_TIME_LIMIT_MS 的一格並指名（第 18 階段 A，TX） ---"
-# TX. `x?^*?a` on a line `x` never returns inside ICU, and `(a+)+b` on forty
-# a's may as well not. A watchdog thread ends the run with the cell named,
+# TX. `x?^*?a` on a line `x` never returns inside macOS's ICU, and `(a+)+b`
+# on forty a's may as well not, anywhere. A watchdog thread ends the run with the cell named,
 # rc=1 -- never a non-match. Each run is guarded: if the watchdog is gone the
 # case is killed after 30 s and FAILs instead of hanging the suite. (e) keeps
 # an ordinary search unaffected under a short limit; (f) refuses a bad value.
@@ -20443,13 +20443,28 @@ _t383_run() {   # _t383_run OUT ARGS... -- stdout+stderr to OUT, prints "rc=N" o
     kill -9 $pid 2>/dev/null; wait $pid 2>/dev/null
     print -r -- "hung"
 }
-printf 'x\n' > "$TMP/t383_x.txt"
-_t383_rc=$(_t383_run "$TMP/t383.out" -contains 'x?^*?a' --regex -i "$TMP/t383_x.txt")
+# (a) uses nested repetition on forty a's, which runs for hours in every ICU
+# seen (2^40 paths). TX's own `x?^*?a` loops in macOS's ICU but finishes in
+# the Linux guest's, so (a2) asks only that it never hangs: it either ends
+# normally or is stopped naming record 1.
+# (a) 用四十個 a 上的巢狀重複，在見過的每一份 ICU 裡都要跑上數小時（2^40 條路徑）。TX 自己的 `x?^*?a` 在 macOS
+# 的 ICU 裡會無限迴圈，在 Linux guest 的 ICU 裡卻會結束，所以 (a2) 只要求它絕不卡住：正常結束，或被停下並指名第 1 筆。
+_t383_aa=$(printf 'a%.0s' {1..40})
+print -r -- "$_t383_aa" > "$TMP/t383_a.txt"
+_t383_rc=$(_t383_run "$TMP/t383.out" -contains '(a+)+b' --regex -i "$TMP/t383_a.txt")
 if [[ $_t383_rc == rc=1 && $(<"$TMP/t383.out") == *"record 1, field 1: --regex did not finish on this cell within 300 ms (CSV2_REGEX_TIME_LIMIT_MS)"* \
       && $(<"$TMP/t383.out") == *"第 1 筆第 1 欄"* ]]; then
-    ok "T383a x?^*?a on a line x ends with rc=1 naming record 1, field 1 / x 這一行上的 x?^*?a 以 rc=1 結束並指名第 1 筆第 1 欄"
+    ok "T383a (a+)+b on forty a's ends with rc=1 naming record 1, field 1 / 四十個 a 上的 (a+)+b 以 rc=1 結束並指名第 1 筆第 1 欄"
 else
     bad "T383a $_t383_rc $(head -1 "$TMP/t383.out") / 如上"
+fi
+printf 'x\n' > "$TMP/t383_x.txt"
+_t383_rc=$(_t383_run "$TMP/t383.out" -contains 'x?^*?a' --regex -i "$TMP/t383_x.txt")
+if [[ $_t383_rc == rc=0 && ! -s "$TMP/t383.out" ]] || \
+   [[ $_t383_rc == rc=1 && $(<"$TMP/t383.out") == *"record 1, field 1: --regex did not finish"* ]]; then
+    ok "T383a2 TX's x?^*?a on a line x never hangs: it finishes, or is stopped naming record 1 ($_t383_rc) / TX 的 x?^*?a 在 x 這一行上絕不卡住：正常結束，或被停下並指名第 1 筆"
+else
+    bad "T383a2 $_t383_rc $(head -1 "$TMP/t383.out") / 如上"
 fi
 printf 'id,v\n1,ok\n2,%s\n' "$(printf 'a%.0s' {1..40})" > "$TMP/t383_a.csv"
 _t383_rc=$(_t383_run "$TMP/t383.out" -contains '(a+)+b' --regex --json -i "$TMP/t383_a.csv")
@@ -20458,8 +20473,8 @@ if [[ $_t383_rc == rc=1 && $(<"$TMP/t383.out") == '{"error":{"code":'*'"message"
 else
     bad "T383b $_t383_rc $(head -c 200 "$TMP/t383.out") / 如上"
 fi
-printf 'x\n1\n' > "$TMP/t383_h.csv"
-_t383_rc=$(_t383_run "$TMP/t383.out" -contains 'x?^*?a' --regex --include-headers -i "$TMP/t383_h.csv")
+print -r -- "$_t383_aa" > "$TMP/t383_h.csv"; print 1 >> "$TMP/t383_h.csv"
+_t383_rc=$(_t383_run "$TMP/t383.out" -contains '(a+)+b' --regex --include-headers -i "$TMP/t383_h.csv")
 if [[ $_t383_rc == rc=1 && $(<"$TMP/t383.out") == *"header row 0, field 1: --regex did not finish"* ]]; then
     ok "T383c under --include-headers a header cell is named as a header row / --include-headers 下，標頭的格以標頭列指名"
 else
@@ -20467,8 +20482,8 @@ else
 fi
 # (d) the parallel search: a worker thread is stuck, the watchdog still sees it.
 # (d) 平行搜尋：卡住的是 worker 執行緒，看門狗仍看得到。
-{ for _t383_k in {1..2000}; do print -r -- "line $_t383_k"; done; print -r -- x; } > "$TMP/t383_p.txt"
-_t383_rc=$(CSV2_PARALLEL_MIN_BYTES=0 CSV2_PARALLEL_CHUNK_BYTES=4096 _t383_run "$TMP/t383.out" -contains 'x?^*?a' --regex -i "$TMP/t383_p.txt")
+{ for _t383_k in {1..2000}; do print -r -- "line $_t383_k"; done; print -r -- "$_t383_aa"; } > "$TMP/t383_p.txt"
+_t383_rc=$(CSV2_PARALLEL_MIN_BYTES=0 CSV2_PARALLEL_CHUNK_BYTES=4096 _t383_run "$TMP/t383.out" -contains '(a+)+b' --regex -i "$TMP/t383_p.txt")
 if [[ $_t383_rc == rc=1 && $(<"$TMP/t383.out") == *"record 2001, field 1: --regex did not finish"* ]]; then
     ok "T383d the parallel search stops a stuck worker and names record 2001 / 平行搜尋停下卡住的 worker，並指名第 2001 筆"
 else
@@ -20490,7 +20505,7 @@ done
 assert_eq "${(j: :)_t383_bad}" "" \
     "T383f CSV2_REGEX_TIME_LIMIT_MS of 0, x or -5 is refused / CSV2_REGEX_TIME_LIMIT_MS 為 0、x 或 -5 時被拒絕"
 unfunction _t383_run
-unset _t383_rc _t383_k _t383_want _t383_bad _t383_v
+unset _t383_rc _t383_k _t383_want _t383_bad _t383_v _t383_aa
 
 echo "--- T384: a U+FEFF at the start of a cell is data, kept by --regex, --json, the report and --normalize (Phase 18 B, TY) / T384：一格開頭的 U+FEFF 是資料，--regex、--json、報告與 --normalize 都保留它（第 18 階段 B，TY） ---"
 # TY. On macOS String(bytes:encoding: .utf8) dropped a leading EF BB BF from

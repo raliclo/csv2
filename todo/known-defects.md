@@ -15879,6 +15879,8 @@ The loop is inside NSRegularExpression (ICU). Not fixed; not yet checked on Linu
 
 **修正（第 18 階段 A）**：每格時限 `CSV2_REGEX_TIME_LIMIT_MS`（預設 5000 毫秒）。看門狗執行緒看著每個 `--regex` 比對器，一格在 `firstMatch` 裡待滿時限，就以指名紀錄與欄位的錯誤、rc=1 結束，絕不當成沒命中；`(a+)+b` 這類災難性回溯一併涵蓋。`.reportProgress` 能停下 ICU，但讓經過 ICU 的搜尋慢 3.3 倍，所以沒採用。T383a–f。Fixed by a per-cell time limit enforced by a watchdog thread; T383a–f.
 
+**平台差異（2026-12-12，修正後的 guest 執行）**：aarch64 Linux guest 的 ICU 跑 `x?^*?a` 會正常結束（rc=0），只有 macOS 的 ICU 會無限迴圈；`(a+)+b` 在兩邊都被看門狗停下。所以 T383 以 `(a+)+b` 驗證停下與指名，`x?^*?a` 只要求「絕不卡住」（T383a2）。On the Linux guest's ICU `x?^*?a` finishes; only macOS's loops. T383 therefore uses `(a+)+b` for the stop, and asks of `x?^*?a` only that it never hangs (T383a2).
+
 ## TY. `--regex` 看不到儲存格開頭的 U+FEFF：Foundation 的 UTF-8 解碼把它當 BOM 丟掉，rc=0（2026-12-12 發現，同日第 18 階段 B 修正，T384）
 
 來源：做第 17 階段 D（純字面交替不經 ICU）時，為了讓位元組搜尋與 ICU 逐位元組相同，先查 `CellMatcher.matches`
