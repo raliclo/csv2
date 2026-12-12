@@ -19946,6 +19946,120 @@ T378
 (( ${#_t378_fail} == 0 )) && ok "T378 19 --regex shapes from ugrep #573 and mid-line ^ give the written counts / 19 個來自 ugrep #573 與行中 ^ 的 --regex 樣式得到寫明的計數" \
     || bad "T378 ${(j:; :)_t378_fail} / 如上"
 
+echo "--- T382: --regex literal alternations decided by byte search give ICU's answers (Phase 17 D) / T382：--regex 字面交替以位元組搜尋判定，答案與 ICU 相同（第 17 階段 D） ---"
+# Phase 17 D. When every top-level alternative is a plain literal, a cell is
+# decided by byte search instead of NSRegularExpression. The reference is
+# ICU itself: the same alternation with every alternative wrapped in (?:...)
+# means the same to ICU, and literalAlternatives declines it, so it takes the
+# NSRegularExpression path -- no hidden switch is needed. The matcher only
+# answers yes or no per cell (the report prints address, column and value,
+# no match counts), so prefix alternatives in either order, overlapping
+# repeats, combining marks, astral characters (two UTF-16 units) and quoted
+# commas must all give the same records. Cells beginning with U+FEFF are in
+# the fixtures because Foundation's decoding drops that character (TX); such
+# a cell must still be decided as ICU decides it. Every case compares stdout,
+# stderr and rc of the two runs, in .lines, .csv and .csv2, single-threaded
+# and on the parallel path.
+# 第 17 階段 D。每一個頂層分支都是純字面字串時，一格以位元組搜尋判定，而不經 NSRegularExpression。對照組就是 ICU
+# 自己：把每個分支包進 (?:...) 的同一個交替，對 ICU 意思相同，而 literalAlternatives 不接受它，所以它走
+# NSRegularExpression——不需要隱藏開關。比對器對每一格只回答是或否（報告印的是位址、欄名與值，沒有命中次數），
+# 所以互為前綴的分支（兩種順序）、重疊的重複、組合符號、星際平面字元（兩個 UTF-16 單位）與引號內的逗號都必須得到
+# 相同的紀錄。fixture 裡有以 U+FEFF 開頭的格，因為 Foundation 的解碼會丟掉那個字元（TX）；這樣的格仍必須照 ICU
+# 的判定。每一個案例都比對兩次執行的 stdout、stderr 與 rc，涵蓋 .lines、.csv、.csv2，單執行緒與平行路徑。
+printf '%s\n' 'abcabc' 'aaa' 'xaay' '' 'café crème' $'cafe\xcc\x81' '中文字' 'emoji 😀 here' \
+    'ERROR worker-7 x' 'status=500 ok' $'\xef\xbb\xbfab' $'ab\xef\xbb\xbf' 'a "q" b' > $TMP/t382.txt
+{
+    printf 'k,v,w\n'
+    printf '"a,b",abcabc,\n'
+    printf ',,\n'
+    printf '"x ""q"" é",中文,😀\n'
+    printf '\xef\xbb\xbfab,ab\xef\xbb\xbf,"aaa"\n'
+    printf 'cafe\xcc\x81,status=500,ERROR worker-7 \n'
+} > $TMP/t382.csv
+{
+    printf 'k,v\n'
+    printf 'kind,kind\n'
+    printf 'abcabc,aaa\n'
+    printf '中文字,😀\n'
+    printf '\xef\xbb\xbfab,"a,b"\n'
+    printf ',status=500\n'
+} > $TMP/t382.csv2
+# The twin ICU decides: each alternative wrapped in (?:...).
+# 由 ICU 判定的雙胞胎：每個分支包進 (?:...)。
+_t382_icu() {
+    local -a alts=("${(@s:|:)1}")
+    print -rn -- "(?:${(j.)|(?:.)alts})"
+}
+_t382_pats=('ab|abc' 'abc|ab' 'aa' 'aaa|aa' 'aa|aaa' 'é' 'café' 'cafe' $'é' '中|文字'
+            '😀' '😀 h|zz' 'status=500|ERROR worker-7 ' 'xyz|qqq' $'﻿' $'﻿ab' 'ab'
+            ' ' 'a,b' '"q"' 'b|a|c')
+_t382_diff=()
+_t382_runs=0
+for _t382_f in t382.txt t382.csv t382.csv2; do
+    for _t382_p in $_t382_pats; do
+        _t382_q=$(_t382_icu "$_t382_p")
+        for _t382_mode in plain json par; do
+            [[ $_t382_mode == par && $_t382_f == t382.csv ]] && continue
+            _t382_env=()
+            _t382_extra=()
+            [[ $_t382_mode == json ]] && _t382_extra=(--json)
+            [[ $_t382_mode == par ]] && _t382_env=(CSV2_PARALLEL_MIN_BYTES=0)
+            _t382_a=$(env $_t382_env "$CSV2" -contains "$_t382_p" --regex $_t382_extra -i $TMP/$_t382_f 2>&1; print -rn -- "rc=$?")
+            _t382_b=$(env $_t382_env "$CSV2" -contains "$_t382_q" --regex $_t382_extra -i $TMP/$_t382_f 2>&1; print -rn -- "rc=$?")
+            _t382_runs=$((_t382_runs + 1))
+            [[ $_t382_a == $_t382_b ]] || _t382_diff+=("$_t382_f/$_t382_mode '$_t382_p'")
+        done
+    done
+done
+assert_eq "${(j:; :)_t382_diff}" "" \
+    "T382a $_t382_runs runs: byte search and ICU give the same stdout, stderr and rc in .lines, .csv and .csv2, single and parallel / $_t382_runs 次執行：位元組搜尋與 ICU 在 .lines、.csv、.csv2、單執行緒與平行路徑上的 stdout、stderr、rc 都相同"
+# The fast path is taken for the literal alternation and not for its twin;
+# without this, (a) could pass with both sides on ICU.
+# 字面交替走快速路徑，雙胞胎不走；少了這一項，(a) 在兩邊都走 ICU 時也會通過。
+_t382_d1=$("$CSV2" -contains 'ab|abc' --regex -debug -i $TMP/t382.csv 2>&1 >/dev/null)
+_t382_d2=$("$CSV2" -contains "$(_t382_icu 'ab|abc')" --regex -debug -i $TMP/t382.csv 2>&1 >/dev/null)
+_t382_d3=$(CSV2_PARALLEL_MIN_BYTES=0 "$CSV2" -contains 'ab|abc' --regex -debug -i $TMP/t382.csv2 2>&1 >/dev/null)
+if [[ $_t382_d1 == *"decided by byte search"* && $_t382_d2 != *"byte search"* \
+      && $_t382_d3 == *"parallel: --regex is a literal alternation"* ]]; then
+    ok "T382b the literal alternation is decided by byte search, single and parallel, and its (?:...) twin is not / 字面交替在單執行緒與平行路徑上以位元組搜尋判定，(?:...) 雙胞胎不是"
+else
+    bad "T382b $(print -r -- $_t382_d1 $_t382_d2 $_t382_d3 | grep -i 'byte search\|parallel:' | head -3) / 訊息如上"
+fi
+# Written answers, so that both sides being wrong in the same way fails too:
+# a prefix pair in either order, an overlap, an astral literal, a cell led by
+# U+FEFF (record 11 does not hold U+FEFF as ICU sees it, record 12 does), and
+# the decomposed e + U+0301 that the precomposed é must not match.
+# 寫死的答案，讓兩邊以同樣方式出錯時也會失敗：兩種順序的前綴對、重疊、星際平面字面字串、以 U+FEFF 開頭的格
+# （以 ICU 看，第 11 筆不含 U+FEFF，第 12 筆含），以及預組 é 不得比對到的分解形式 e + U+0301。
+_t382_recs() { "$CSV2" -contains "$1" --regex --json -i $TMP/t382.txt | grep -o '"record":[0-9]*' | tr -dc '0-9\n' | tr '\n' ' ' }
+_t382_w=()
+[[ $(_t382_recs 'abc|ab') == '1 11 12 ' ]] || _t382_w+=("abc|ab: $(_t382_recs 'abc|ab')")
+[[ $(_t382_recs 'ab|abc') == '1 11 12 ' ]] || _t382_w+=("ab|abc: $(_t382_recs 'ab|abc')")
+[[ $(_t382_recs 'aaa|zz') == '2 ' ]] || _t382_w+=("aaa|zz: $(_t382_recs 'aaa|zz')")
+[[ $(_t382_recs 'zz|aa') == '2 3 ' ]] || _t382_w+=("zz|aa: $(_t382_recs 'zz|aa')")
+[[ $(_t382_recs '😀') == '8 ' ]] || _t382_w+=("emoji: $(_t382_recs '😀')")
+[[ $(_t382_recs $'﻿') == '12 ' ]] || _t382_w+=("FEFF: $(_t382_recs $'﻿')")
+[[ $(_t382_recs 'é') == '5 ' ]] || _t382_w+=("é: $(_t382_recs 'é')")
+assert_eq "${(j:; :)_t382_w}" "" \
+    "T382c prefix pairs, an overlap, an astral literal, a U+FEFF-led cell and a decomposed é give the written records / 前綴對、重疊、星際平面字面字串、U+FEFF 開頭的格與分解形式的 é 得到寫明的紀錄"
+# Non-UTF-8 is still refused, with the same message and rc as ICU's path, on
+# a line that holds one of the literals (so the byte search would say yes)
+# and on one that holds none; and on .csv where the bad cell is field 2.
+# 非 UTF-8 仍被拒絕，訊息與 rc 和 ICU 路徑相同：含字面字串的行（位元組搜尋會說「是」）與一個都不含的行都是；
+# .csv 上壞掉的格在第 2 欄也一樣。
+printf 'ok\nab\xff\nx\xc0\x80y\n' > $TMP/t382_nu1.txt
+printf 'ok\nx\xc0\x80y\nab\xff\n' > $TMP/t382_nu2.txt
+printf 'k,v\nab,c\xed\xa0\x80\n' > $TMP/t382_nu.csv
+_t382_nu=()
+for _t382_f in t382_nu1.txt t382_nu2.txt t382_nu.csv; do
+    _t382_a=$("$CSV2" -contains 'ab|zz' --regex -i $TMP/$_t382_f 2>&1; print -rn -- "rc=$?")
+    _t382_b=$("$CSV2" -contains "$(_t382_icu 'ab|zz')" --regex -i $TMP/$_t382_f 2>&1; print -rn -- "rc=$?")
+    [[ $_t382_a == $_t382_b && $_t382_a == *"not UTF-8"* && $_t382_a == *"rc=1" ]] || _t382_nu+=("$_t382_f: $(print -r -- $_t382_a | head -1)")
+done
+assert_eq "${(j:; :)_t382_nu}" "" \
+    "T382d a non-UTF-8 cell is refused exactly as on the ICU path, whether or not it holds a literal / 非 UTF-8 的格被拒絕，與 ICU 路徑完全相同，不論它含不含字面字串"
+unfunction _t382_icu _t382_recs
+
 # T229's flag is consumed HERE, not in the block above, because T229 RUNS after
 # that block: its flag is not yet set when the block executes.
 #
