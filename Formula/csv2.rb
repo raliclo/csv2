@@ -32,7 +32,7 @@
 class Csv2 < Formula
   desc "Fail-loudly CSV parser and editor: names the record and field, never repairs"
   homepage "https://github.com/raliclo/csv2"
-  version "0.2.4"
+  version "0.2.5"
   license "MIT"
 
   # This url is the macOS arm64 one AND the formula's default, on purpose.
@@ -60,8 +60,8 @@ class Csv2 < Formula
   #
   # 它寫在**這裡**而不是複製一份進 `on_macos { on_arm }`，因為 publish.zsh 改寫時要求「每個平台
   # 恰好一個 url 與一個 sha256」，看到兩個就拒絕。每個平台一個位置，是兩邊都需要的安排。
-  url "https://github.com/raliclo/csv2/releases/download/v0.2.4/csv2-0.2.4-macos-arm64.tar.zst"
-  sha256 "0920026da3094e379525c1ee99b9070e86e54ad8b0de493fba6adb53699a70cd"
+  url "https://github.com/raliclo/csv2/releases/download/v0.2.5/csv2-0.2.5-macos-arm64.tar.zst"
+  sha256 "7da2865cdb2b84cdc5e470f64200035f2bb9954d66c7493d157f0ff03b99b0c4"
 
   # Only the platforms whose archive was built AND verified on that platform.
   # Until v0.1.8 macOS x86_64 was absent, and `depends_on arch: :arm64` kept an
@@ -80,15 +80,15 @@ class Csv2 < Formula
     # 寫在這裡，讓那道拒絕發生在安裝時、由 Homebrew 說出版本，而不是裝好之後才執行不了。
     depends_on macos: :tahoe
     on_intel do
-      url "https://github.com/raliclo/csv2/releases/download/v0.2.4/csv2-0.2.4-macos-x86_64.tar.zst"
-      sha256 "760c8e55b0f63574579e28766d67a0f54ee25b0c62b1b78d1b7860fdf1131db3"
+      url "https://github.com/raliclo/csv2/releases/download/v0.2.5/csv2-0.2.5-macos-x86_64.tar.zst"
+      sha256 "2df04326d6a9dcca4616abeaa987c45075ba2aec6051e12df63269b9ef1b0683"
     end
   end
 
   on_linux do
     on_intel do
-      url "https://github.com/raliclo/csv2/releases/download/v0.2.4/csv2-0.2.4-linux-x86_64-musl.tar.zst"
-      sha256 "f3f690b40d695c26401808c01b1b2390972108985534deec2a7a4c5549dca01c"
+      url "https://github.com/raliclo/csv2/releases/download/v0.2.5/csv2-0.2.5-linux-x86_64-musl.tar.zst"
+      sha256 "c86012537572d330f8c2e654ba5e06d245f833250b74ff3c25738d5b14c1302f"
     end
     # aarch64 arrives in v0.1.1. It was absent from v0.1.0 not because it was
     # untested -- T47 compares twelve invocations byte for byte against macOS
@@ -99,8 +99,8 @@ class Csv2 < Formula
     # 呼叫與 macOS 逐位元比對——而是因為一份「在 tag 打完之後才建的」封存，會回報與它三個手足
     # 不同的版本字串，那就是 QD。v0.1.1 的四份封存全部是在 tag 上建的。
     on_arm do
-      url "https://github.com/raliclo/csv2/releases/download/v0.2.4/csv2-0.2.4-linux-aarch64-musl.tar.zst"
-      sha256 "84a8eb6716e2ec19df048a2857ee96b2f343ff6fd30217b0f37c05e0837d9e6d"
+      url "https://github.com/raliclo/csv2/releases/download/v0.2.5/csv2-0.2.5-linux-aarch64-musl.tar.zst"
+      sha256 "9088222ee50ed6dd5d0f9127b2eaf12bb0a4f3e2bb35fcfbb1d0cdd6b952e6b2"
     end
   end
 
@@ -116,6 +116,6 @@ class Csv2 < Formula
   test do
     (testpath/"p.csv").write("pkg,license\nzlib,MIT\n")
     assert_equal "MIT", shell_output("#{bin}/csv2 -get 1:license -i #{testpath}/p.csv").strip
-    assert_match "csv2 0.2.4", shell_output("#{bin}/csv2 --version")
+    assert_match "csv2 0.2.5", shell_output("#{bin}/csv2 --version")
   end
 end

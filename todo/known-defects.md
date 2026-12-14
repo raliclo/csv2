@@ -15983,3 +15983,28 @@ Under `--include-headers` the single-threaded search matches a header row before
 (and the Phase 18 A timeout) names it "record 0" instead of "header row 0"; the parallel path is right.
 
 **修正（第 18 階段 C）**：`Run.swift` 在比對之前就把標頭列標成 `headerRow`，與平行路徑相同。T385a–c。Fixed by marking the header row before matching; T385a–c.
+
+## UB. `publish_matrix.zsh` 把等 CI 時的一次網路逾時說成「CI failed」，rc=1（2026-12-13 發現，發布 0.2.5 時）
+
+來源：發布 0.2.5。`publish_matrix.zsh` 以 `gh run watch "$run_id" --exit-status` 等待 release CI，並把它的任何非零結束都當成 CI
+失敗。`gh run watch` 在 API 連線逾時時也以非零結束，於是一個還在跑、最後全綠的 run 被報成失敗。M4、`80c1cac`：
+
+```
+$ ./publish_matrix.zsh 0.2.5 --publish
+  pushed / 已推送：v0.2.5
+  waiting for CI / 等待 CI：https://github.com/raliclo/csv2/actions/runs/49015162613
+failed to get run: Get "https://api.github.com/repos/raliclo/csv2/actions/runs/49015162613?exclude_pull_requests=true": read tcp 192.168.0.134:58801->20.27.177.116:443: read: operation timed out
+CI failed: https://github.com/raliclo/csv2/actions/runs/49015162613 -- nothing was downloaded or published
+CI 失敗：https://github.com/raliclo/csv2/actions/runs/49015162613——沒有下載也沒有發布任何東西
+rc=1
+$ gh run view 49015162613 -R raliclo/csv2 --json status -q .status
+in_progress
+```
+
+該 run 之後以 success 結束，八個平台全過；同一行指令重跑一次就沿用 tag 與 run 完成發布。沒有發布錯東西——失敗方向是「停下」，
+不是「放行」——但訊息說的是一件沒發生的事，讀者會去查一個綠的 CI。修法方向：`gh run watch` 失敗後，以 `gh run view --json
+status,conclusion` 讀 run 本身；只有 `completed` 且 conclusion 不是 success 才報 CI 失敗，讀不到就重試或報「無法取得 CI 狀態」。
+
+While waiting for release CI, `publish_matrix.zsh` treats any non-zero exit of `gh run watch` as a CI failure, and
+`gh run watch` also exits non-zero on an API read timeout; a run that was still in progress (and finished green) was
+reported as failed. Nothing wrong was published -- it fails closed -- but the message names a failure that did not happen.
