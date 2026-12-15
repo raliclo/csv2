@@ -45,6 +45,33 @@ zstd -d csv2-0.2.5-macos-arm64.tar.zst -c | tar -x
 **aarch64 Linux 的封存從 v0.1.1 起才有**；v0.1.0 沒有。aarch64 的建置每一次執行都會測——**T47**
 拿十二組呼叫與 macOS 逐位元比對。
 
+**在 Linux 上**，下面這段取機器架構對應的靜態 `-musl` 封存，以發布的雜湊值核對，再把執行檔放進 `/usr/local/bin`。
+需要 `curl`、`zstd` 與 `sha256sum`（Debian、Ubuntu 上沒有 `zstd` 就 `sudo apt install zstd`）：
+
+```sh
+v=0.2.5
+name=csv2-$v-linux-$(uname -m)-musl      # uname -m：x86_64 或 aarch64
+curl -fLO https://github.com/raliclo/csv2/releases/download/v$v/$name.tar.zst
+curl -fLO https://github.com/raliclo/csv2/releases/download/v$v/$name.tar.zst.sha256
+sha256sum -c $name.tar.zst.sha256
+zstd -dc $name.tar.zst | tar -x
+sudo install -m 0755 $name/csv2 /usr/local/bin/csv2
+hash -r; csv2 --version
+```
+
+`csv2 --version` 應該印出 `csv2 0.2.5 (v0.2.5 / …)`。升級就是換個版本號再做一次，`install` 會在原地取代
+舊的執行檔。想留著舊的，先複製一份（`sudo cp -p /usr/local/bin/csv2 /usr/local/bin/csv2.bak`）。
+
+沒有 root 時，改裝進自己的 `bin`，並確認它在 `PATH` 上：
+
+```sh
+install -D -m 0755 $name/csv2 ~/.local/bin/csv2
+```
+
+裝完後開一個新 shell 執行 `csv2 --version`，不要只跑解開的那一份：算數的是 `PATH` 找到的那一份，而
+`PATH` 上排在前面的舊 csv2（另一個 `bin`、Homebrew 裝的）會安靜地勝出。Linux 上也可以用 Homebrew（見下方），
+它裝的是同一份 `-musl` 執行檔。
+
 用 Homebrew——這個 repo 就是它自己的 tap，不需要第二個：
 
 ```sh

@@ -59,6 +59,39 @@ size, about 57 MB unpacked instead of about 1 MB.
 build is tested on every run — T47 compares twelve invocations byte for byte
 against macOS.
 
+**On Linux**, this takes the static `-musl` archive for the machine's architecture,
+checks it against the published hash, and puts the binary in
+`/usr/local/bin`. It needs `curl`, `zstd` and `sha256sum` (on Debian and
+Ubuntu, `sudo apt install zstd` if `zstd` is missing):
+
+```sh
+v=0.2.5
+name=csv2-$v-linux-$(uname -m)-musl      # uname -m: x86_64 or aarch64
+curl -fLO https://github.com/raliclo/csv2/releases/download/v$v/$name.tar.zst
+curl -fLO https://github.com/raliclo/csv2/releases/download/v$v/$name.tar.zst.sha256
+sha256sum -c $name.tar.zst.sha256
+zstd -dc $name.tar.zst | tar -x
+sudo install -m 0755 $name/csv2 /usr/local/bin/csv2
+hash -r; csv2 --version
+```
+
+`csv2 --version` should print `csv2 0.2.5 (v0.2.5 / …)`. Upgrading is the same
+steps with the new version; `install` replaces the old binary in place. To
+keep the old one, copy it aside first
+(`sudo cp -p /usr/local/bin/csv2 /usr/local/bin/csv2.bak`).
+
+Without root, install into your own `bin` instead and make sure it is on
+`PATH`:
+
+```sh
+install -D -m 0755 $name/csv2 ~/.local/bin/csv2
+```
+
+Run `csv2 --version` from a new shell afterwards, not just the copy you
+extracted: the one that matters is the one `PATH` finds, and an older csv2
+earlier on `PATH` (another `bin`, a Homebrew install) wins silently.
+Homebrew on Linux works too (below) and installs the same `-musl` binary.
+
 With Homebrew — this repository is its own tap, so there is no second one:
 
 ```sh
